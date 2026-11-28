@@ -696,7 +696,23 @@ it('distinguishes a successful empty reaction lookup from missing or malformed e
 it.each([{action:'set', emoji:'❤️'}, {action:'remove'}])('reads a retained reaction event by ID ($action)', async action => {
   const reaction = { ...action, target: { id: 'original', participant: 'alice@lid', fromMe: false, remoteJid: 'group@g.us' }, senderTimestampMs: 1794790925000 };
   resource = { type: 'message', id: 'm1', attributes: { encodingFormat: 'application/vnd.whatsapp.reaction', body: { reaction } } };
-  const result = await call('get_message', { messageId: 'm1' });
+  const result = await call('get_message', { messageId: 'm1', options: { include: ['attachments'] } });
   expect(result.isError).not.toBe(true);
-  expect(result).toMatchObject({ structuredContent: { data: { message: { id: 'm1', reaction } } } });
+  expect(result).toMatchObject({ structuredContent: { data: { message: { id: 'm1', reaction }, attachments: [] } } });
+});
+
+it.each([
+  ['application/vnd.whatsapp.reaction', 'reaction_target'],
+  ['application/octet-stream', 'reaction_sender'],
+  ['application/vnd.whatsapp.reaction', 'reaction_target_pending'],
+  ['application/vnd.whatsapp.reaction', 'encrypted_reaction'],
+])('identifies an unavailable reaction with %s and %s on exact lookup', async (encodingFormat, reason) => {
+  const contentDiagnostic = { version: 1, state: 'unavailable', reason };
+  resource = { type: 'message', id: 'm1', attributes: { encodingFormat }, meta: { content: contentDiagnostic } };
+  const result = await call('get_message', { messageId: 'm1' });
+  expect(result).toMatchObject({ isError: true, structuredContent: { data: {
+    messageId: 'm1', messageType: 'application/vnd.whatsapp.reaction', contentDiagnostic,
+    contentUnavailableReason: reason, error: { code: 'message_content_unavailable', retryable: false },
+  } } });
+  expect(result.structuredContent?.data).not.toHaveProperty('attachments');
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {contactResult, ContactUpdateError, type ContactCommand} from './update-contact';
 import { messageObservationSchema, messageDeliverySchema } from './message-observation';
-import { activeReactionsSchema, contentDiagnosticSchema, nativeMessageSchema, hasNativeContent, responsePageSchema, type ResponseKind } from './native-message';
+import { activeReactionsSchema, contentDiagnosticSchema, nativeMessageSchema, hasNativeContent, isReactionDiagnostic, responsePageSchema, REACTION_FORMAT, type ResponseKind } from './native-message';
 import type { Contact, Group, Message, Page, SendMessageResult } from '../types';
 import { Buffer } from 'node:buffer';
 import { AudioTranscriptionError } from './audio-transcription';
@@ -50,6 +50,13 @@ export class EvolutionApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly details?: unknown, public readonly timeoutSource?: 'wapilot' | 'upstream') {
     super(message);
     this.name = 'EvolutionApiError';
+  }
+}
+
+export class ForwardSourceError extends EvolutionApiError {
+  constructor(public readonly code: 'reaction_forward_unsupported' | 'attachment_source_unavailable' | 'message_content_unavailable', message: string) {
+    super(422, message);
+    this.name = 'ForwardSourceError';
   }
 }
 
@@ -439,6 +446,13 @@ function normalizeMessage(value: unknown, includeReactions = false): Message {
   }
   const update = messageUpdateSchema.safeParse(meta.update);
   if (update.success) message.update = update.data;
+  const isReaction = message.type === REACTION_FORMAT || !!message.reaction || isReactionDiagnostic(message.contentDiagnostic);
+  if (isReaction) {
+    message.type = REACTION_FORMAT;
+    message.messageType = REACTION_FORMAT;
+    delete message.media;
+    delete message.medias;
+  }
   // Evolution Go reports application/octet-stream when a stored row has
   // neither a body nor a file. That happens for text messages on instances with
   // saveMessageBodies off (only id and time are kept), so octet-stream does not
@@ -1107,21 +1121,23 @@ export class EvolutionGoClient {
     if (!source || !sourceConversation || conversationKey(sourceConversation) !== conversationKey(conversationId)) {
       throw new EvolutionApiError(404, 'WaPilot could not find that retained message in the selected conversation.');
     }
+    if (source.type === REACTION_FORMAT) {
+      throw new ForwardSourceError('reaction_forward_unsupported', 'WaPilot cannot forward a reaction. Select the original message to forward.');
+    }
     const body: Record<string, unknown> = {};
     if (source.text) body.text = source.text;
     let route = '/send/text';
     let encodingFormat = 'text/plain';
     let timeoutMs: number | undefined;
-    if (!source.media?.url && (source.media || source.medias?.length || (source.type && source.type !== 'text/plain'))) {
-      throw new EvolutionApiError(422, 'WaPilot cannot forward this attachment because its file is unavailable.');
-    }
     if (source.media?.url) {
       route = '/send/media';
       body.media = { url: source.media.url };
       encodingFormat = (source.media.mimeType ?? source.type ?? 'application/octet-stream').toLowerCase();
       timeoutMs = MEDIA_REQUEST_TIMEOUT_MS;
-    } else if (!source.text) {
-      throw new EvolutionApiError(422, 'WaPilot could not find retained text or media to forward.');
+    } else if (source.media || source.medias?.length) {
+      throw new ForwardSourceError('attachment_source_unavailable', 'WaPilot cannot forward this attachment because its file is unavailable.');
+    } else if (!source.text || source.contentUnavailable || (source.type && source.type !== 'text/plain')) {
+      throw new ForwardSourceError('message_content_unavailable', 'WaPilot could not find retained text or media to forward.');
     }
     const payload = await this.request<unknown>(route, {
       method: 'POST',

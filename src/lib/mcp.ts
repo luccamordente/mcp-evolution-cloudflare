@@ -15,7 +15,7 @@ import { approvedMediaOrigins } from './media-origins';
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { AuthenticatedUser, Env, Message } from '../types';
-import { connectionIdFromResponse, EvolutionGoAdminClient, EvolutionGoClient, EvolutionApiError, MessageImageError } from './evolution';
+import { connectionIdFromResponse, EvolutionGoAdminClient, EvolutionGoClient, EvolutionApiError, ForwardSourceError, MessageImageError } from './evolution';
 import { AUDIO_TRANSCRIPTION_TIMEOUT_MS, AudioTranscriptionError, transcribeMessageAudio } from './audio-transcription';
 import { PDF_TIMEOUT_MS, PdfProcessingError, readDocumentPages } from './pdf-processing';
 import { DocumentReadingError, readMessageDocument } from './document-reading';
@@ -245,7 +245,7 @@ export type McpErrorCode =
   | 'send_action_conflict'
   | 'media_origin_not_allowed'
   | 'attachment_not_found' | 'attachment_source_unavailable' | 'attachment_download_failed' | 'attachment_links_unavailable' | 'attachment_link_invalid' | 'attachment_link_expired' | 'attachment_configuration_error'
-  | 'responses_unavailable'
+  | 'responses_unavailable' | 'reaction_forward_unsupported'
   | 'invalid_options' | 'incompatible_include' | 'reactions_unavailable' | 'incompatible_encoding_format'
   | 'unexpected_error';
 
@@ -286,6 +286,7 @@ function classifyBaseError(error: unknown, operation: string): Omit<McpToolError
   if (error instanceof MessageResponsesError) return { code: 'responses_unavailable', status: 404, retryable: false, operation, message: error.message, hint: '' };
   if (error instanceof OptionsError) return { code: error.code, status: 400, retryable: false, operation, message: sanitizedMessage(error, 'WaPilot options are invalid.'), hint: 'Correct the requested WaPilot options.', validationIssues: error.validationIssues?.map(issue => ({ ...issue, path: sanitizedMessage(new Error(issue.path), 'arguments'), message: sanitizedMessage(new Error(issue.message), 'Invalid field.') })) };
   if (error instanceof Error && error.name === 'AbortError') return { code: 'request_cancelled', status: 499, retryable: false, operation, message: 'WaPilot request was cancelled.', hint: 'Stop automatic retries.' };
+  if (error instanceof ForwardSourceError) return { code: error.code, status: error.status, retryable: false, operation, message: error.message, hint: '' };
   if (error instanceof AttachmentError) return { code: error.code, status: error.status, retryable: error.code === 'attachment_download_failed' && (error.status === 429 || error.status >= 500), operation, message: error.message, hint: '' };
   const message = sanitizedMessage(error, 'Unexpected error');
   if (error instanceof SendMessageInputError) return { code: error.code, status: error.status, retryable: false, operation, message, hint: 'Correct the attachment or use an operator-approved media URL before sending.' };
@@ -693,7 +694,10 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
         dispatched = true;
         const started = Date.now();
         try { return await client.sendMessage(prepared.message); }
-        finally { providerLatencyMs = Date.now()-started; }
+        catch (error) {
+          if (error instanceof ForwardSourceError) dispatched = false;
+          throw error;
+        } finally { providerLatencyMs = Date.now()-started; }
       };
       const result = idempotencyKey
         ? await idempotentSend(env.DB, { userId: ensured.id, connectionId: connection.id, operation, key: idempotencyKey, arguments: prepared.fingerprint }, dispatch)

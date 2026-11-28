@@ -8,6 +8,8 @@ const interactive = z.object({
   get cards() { return z.array(interactive).optional(); },
 });
 const eventResponse = z.object({ eventMessageId: z.string().min(1), response: z.enum(['GOING', 'NOT_GOING', 'MAYBE']), timestampMS: integer, extraGuestCount: integer.optional() });
+export const REACTION_FORMAT = 'application/vnd.whatsapp.reaction';
+const reactionReason = z.enum(['reaction_target', 'reaction_sender', 'reaction_target_pending', 'encrypted_reaction']);
 const reactionFields = {
   target: z.object({ id: z.string().min(1), fromMe: z.boolean().optional(), participant: z.string().optional(), remoteJid: z.string().optional() }),
   senderTimestampMs: integer.optional(),
@@ -42,7 +44,11 @@ export const responsePageSchema = z.object({
 
 export const contentDiagnosticSchema = z.object({
   version: z.literal(1), state: z.enum(['partial', 'invalid', 'unsupported', 'unavailable']),
-  reason: z.enum(['content_limit', 'unsupported_action', 'invalid_action', 'template_variant', 'native_parameters', 'response_variant', 'duplicate_poll_options', 'event_coordinates', 'event_time', 'native_media_unavailable', 'missing_original_secret', 'decryption_failed', 'invalid_target', 'original_content_unavailable', 'content_not_retained', 'missing_original', 'missing_secret', 'identity_unavailable', 'invalid_response', 'unknown_response', 'invalid_protocol_time_or_guests', 'response_storage_unavailable', 'reaction_target', 'encrypted_reaction']).optional().catch(undefined),
+  reason: z.enum(['content_limit', 'unsupported_action', 'invalid_action', 'template_variant', 'native_parameters', 'response_variant', 'duplicate_poll_options', 'event_coordinates', 'event_time', 'native_media_unavailable', 'missing_original_secret', 'decryption_failed', 'invalid_target', 'original_content_unavailable', 'content_not_retained', 'missing_original', 'missing_secret', 'identity_unavailable', 'invalid_response', 'unknown_response', 'invalid_protocol_time_or_guests', 'response_storage_unavailable', ...reactionReason.options]).optional().catch(undefined),
   targetId: z.string().min(1).max(200).optional(),
 });
 export type ContentDiagnostic = z.infer<typeof contentDiagnosticSchema>;
+
+export function isReactionDiagnostic(value: ContentDiagnostic | undefined): boolean {
+  return reactionReason.safeParse(value?.reason).success;
+}

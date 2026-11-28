@@ -46,6 +46,26 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); await local?.dispose(); });
 
 describe('send idempotency through MCP with real D1', () => {
+  it('keeps a rejected reaction forward out of unconfirmed send state', async () => {
+    vi.mocked(fetch).mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/message/search') return Response.json({ jsonapi, data: [] });
+      if (path === '/message/status') return Response.json({ jsonapi, data: {
+        type: 'message', id: 'SOURCE', attributes: { encodingFormat: 'application/vnd.whatsapp.reaction' }, meta: { chat: '5511888888888' },
+      } });
+      sent++;
+      return Response.json({ jsonapi, data: { type: 'message', id: 'UNEXPECTED' } });
+    });
+    const args = { idempotencyKey: 'unsupported-forward', message: { kind: 'forward', to: '5511999999999', source: { conversationId: '5511888888888', messageId: 'SOURCE' } } };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await call('send_message', sendArguments(args))).structuredContent.data).toMatchObject({
+        outcome: 'failed', dispatchState: 'not_started', error: { code: 'reaction_forward_unsupported', retryable: false },
+      });
+    }
+    expect((await call('get_message', { options: { idempotencyKey: args.idempotencyKey } })).structuredContent.data.outcome).toBe('not_found');
+    expect(sent).toBe(0);
+  });
+
   it('reuses a completed send instead of sending twice', async () => {
     const args = { idempotencyKey: 'action-1', message: { kind: 'text', to: '5511999999999', text: 'Uma ação única' } };
     const first = await call('send_message', sendArguments(args));

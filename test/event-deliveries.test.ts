@@ -126,6 +126,29 @@ it('keeps the first 2000 Unicode codepoints and only allowlisted media metadata'
   expect(requests[before+1].body).not.toContain('private');
 });
 
+it('omits rejected reactions identified by diagnostics even with a legacy file MIME', async () => {
+  const owner = await fixture.issue({ email: 'reaction-notification@example.test' });
+  const previousHook = hook;
+  hook = await fixture.webhook(owner.connections[0]);
+  try {
+    await fixture.rpc(owner.accessToken, 'events/subscribe', subscription(owner.connections[0]));
+    const before = requests.length;
+    const base = message('rejected-reaction');
+    const rejected = { ...base, data: { ...base.data,
+      attributes: { ...base.data.attributes, encodingFormat: 'application/octet-stream', body: { media: { fileName: 'placeholder.bin' } } },
+      meta: { ...base.data.meta, content: { version: 1, state: 'invalid', reason: 'reaction_target' } },
+    } };
+    expect((await ingress(rejected)).status).toBe(202);
+    expect(await drain()).toEqual([]);
+    expect(requests).toHaveLength(before);
+    expect((await ingress(message('original-text'))).status).toBe(202);
+    expect(await drain()).toHaveLength(1);
+    expect(JSON.parse(requests[before].body).data).toMatchObject({ messageId: 'original-text' });
+  } finally {
+    hook = previousHook;
+  }
+});
+
 it('ignores history, own messages, unknown direction, protocols and unsupported formats while preserving ingress validation',async()=>{
   const before=requests.length;
   for (const update of [

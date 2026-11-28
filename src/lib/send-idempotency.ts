@@ -1,6 +1,7 @@
 import type { SendMessageResult } from '../types';
 import { sha256 } from './db';
 import { z } from 'zod';
+import { ForwardSourceError } from './evolution';
 
 const storedAcceptance = z.object({
   accepted: z.literal(true),
@@ -52,7 +53,13 @@ export async function idempotentSend(db: D1Database, input: {
     return stored;
   }
   catch (error) {
-    try { await db.prepare("UPDATE send_operations SET state = 'unknown' WHERE id = ?1").bind(id).run(); }
+    try {
+      if (error instanceof ForwardSourceError) {
+        await db.prepare("DELETE FROM send_operations WHERE id = ?1 AND state = 'pending'").bind(id).run();
+      } else {
+        await db.prepare("UPDATE send_operations SET state = 'unknown' WHERE id = ?1").bind(id).run();
+      }
+    }
     catch { /* The pending reservation still prevents another send. */ }
     if (result) return result;
     throw error;

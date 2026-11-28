@@ -3,6 +3,7 @@ import { decryptToken } from './crypto';
 import { eventAuthorizationValid, eventWebhookHeaders, type EventGrantReader, type EventPrincipal } from './mcp-events';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
+import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 type Subscription = {id:string; user_id:string; provider_user_id:string; grant_id:string; client_id:string; resource:string; connection_id:string; activated_at:number; expires_at:number; state:string; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null; callback_url:string; destination_id:string|null};
@@ -30,6 +31,7 @@ function notification(connectionId:string, item:Record<string,unknown>) {
   if (item.type !== 'message' || !text(item.id,200) || meta.fromMe !== false
     || !text(meta.chat,200) || !text(author,200) || typeof at !== 'number' || !Number.isFinite(at) || Math.abs(at)>8640000000000000
     || !text(format,127)) return 'invalid';
+  if (isReactionDiagnostic(contentDiagnosticSchema.safeParse(meta.content).data)) return 'unsupported';
   const media=record(Array.isArray(body.medias) ? body.medias[0] : body.media);
   if (format === 'text/plain' ? typeof body.text !== 'string' : !Object.keys(media).length) return 'invalid';
   const points:string[]=[];

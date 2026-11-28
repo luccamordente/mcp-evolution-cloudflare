@@ -103,7 +103,9 @@ Conteúdo original não retido mantém `message_content_unavailable`/404 e os di
 
 ### Reações nas mensagens
 
-Em `search_messages` e `get_message`, peça `options.include: ["reactions"]` para receber as reações ativas no campo `reactions` de cada mensagem. Você pode combinar `attachments` e `reactions` na mesma consulta. A inclusão preserva a ordem e a paginação das mensagens. A lista se refere apenas aos eventos retidos naquela conexão. Para consultar uma ação pelo seu ID, use `get_message`: o campo `reaction` identifica a ação, o alvo e, para uma adição ou substituição, o emoji.
+Em `search_messages` e `get_message`, peça `options.include: ["reactions"]` para receber as reações ativas no campo `reactions` de cada mensagem. Você pode combinar `attachments` e `reactions` na mesma consulta. A inclusão preserva a ordem e a paginação das mensagens. A lista se refere apenas aos eventos retidos naquela conexão. Use `get_message` com o ID da ação. O campo `reaction` identifica a ação, o alvo e o emoji de uma adição ou substituição. Para uma reação indisponível, a leitura retorna `message_content_unavailable` com o tipo `application/vnd.whatsapp.reaction` e o diagnóstico disponível.
+
+Para encaminhar a mensagem original, informe o ID dela como origem. Se a origem for uma reação, WaPilot retorna `reaction_forward_unsupported` com `dispatchState: "not_started"`.
 
 ### Anexos com links temporários
 

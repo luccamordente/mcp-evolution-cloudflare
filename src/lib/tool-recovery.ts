@@ -33,6 +33,8 @@ export function recoveryFor(error: Pick<McpToolError, 'code' | 'operation' | 'st
       return { action: 'correct_arguments', steps: ['Correct the fields identified in message and validationIssues; omit unsupported fields rather than guessing values.', operation === 'search_messages' ? 'Use offset >= 0, limit 1..50, and offset + limit <= 200. Narrow conversationId or text instead of increasing the window.' : 'Check this tool\'s input schema for allowed values and field combinations, then retry the corrected request.'] };
     case 'incompatible_include':
       return { action: 'correct_arguments', tool: 'get_message', steps: ['Remove the incompatible include. Read the same message as application/json to inspect its type.', 'Use transcript only for audio, document-text and metadata only for PDFs, poll-responses only for polls, and event-responses only for events.'] };
+    case 'reaction_forward_unsupported':
+      return { action: 'correct_arguments', tool: 'get_message', steps: ['To forward the original message, use get_message to verify the target and provide that message ID as the forwarding source.'] };
     case 'reactions_unavailable':
       return { action: 'contact_operator', steps: ['Use the returned message data and report the reaction list as unavailable. Ask the WaPilot operator to check reaction access if needed.'] };
     case 'incompatible_encoding_format':

@@ -146,7 +146,7 @@ export interface Message extends NativeMessage {
   contentUnavailable?: boolean;
   contentUnavailableReason?: ContentUnavailableReason | ContentDiagnostic['reason'] | 'receipt_only' | 'pending_decryption';
   update?: MessageUpdate;
-  /** Original provider type; unknown when absent, without guessing media expiry. */
+  /** Message classification based on provider type and structured content. */
   messageType?: string;
 }
 

@@ -126,6 +126,22 @@ describe('outbound history', () => {
     expect(requests.filter(r => r.url.pathname.startsWith('/send/'))).toHaveLength(0);
   });
 
+  it.each([
+    { name: 'retained reaction', attributes: { encodingFormat: 'application/vnd.whatsapp.reaction', body: { reaction: { action: 'set', target: { id: 'parent' }, emoji: '❤️' } } }, meta: {}, code: 'reaction_forward_unsupported' },
+    { name: 'rejected reaction', attributes: { encodingFormat: 'application/vnd.whatsapp.reaction' }, meta: { content: { version: 1, state: 'invalid', reason: 'reaction_target' } }, code: 'reaction_forward_unsupported' },
+    { name: 'reaction on an older provider', attributes: { encodingFormat: 'application/octet-stream' }, meta: { content: { version: 1, state: 'invalid', reason: 'reaction_sender' } }, code: 'reaction_forward_unsupported' },
+    { name: 'unclassified unavailable row', attributes: { encodingFormat: 'application/octet-stream' }, meta: {}, code: 'message_content_unavailable' },
+    { name: 'document with missing file', attributes: { encodingFormat: 'application/pdf', body: { media: { fileName: 'original.pdf' }, text: 'caption' } }, meta: {}, code: 'attachment_source_unavailable' },
+    { name: 'generic row with retained attachment metadata', attributes: { encodingFormat: 'application/octet-stream', body: { media: { fileName: 'original.bin' } } }, meta: {}, code: 'attachment_source_unavailable' },
+  ])('rejects $name before dispatch with $code', async ({ attributes, meta, code }) => {
+    const { call, requests } = await harness(url => url.pathname === '/message/status'
+      ? Response.json({ jsonapi, data: { type: 'message', id: 'S1', attributes, meta: { ...meta, chat: '551142000028' } } })
+      : undefined);
+    const forward = await call('send_message', sendArguments({ message: { kind: 'forward', to: '553175093234', source: { conversationId: '551142000028', messageId: 'S1' } } }));
+    expect(forward).toMatchObject({ isError: true, structuredContent: { data: { outcome: 'failed', dispatchState: 'not_started', error: { code, status: 422, retryable: false } } } });
+    expect(requests.filter(r => r.url.pathname.startsWith('/send/'))).toHaveLength(0);
+  });
+
   it('forwards the retained attachment when singular metadata accompanies a media-array URL', async () => {
     const { call, requests } = await harness(url => {
       if (url.pathname === '/message/search') return Response.json({ jsonapi, data: [{

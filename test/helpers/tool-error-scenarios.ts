@@ -2,7 +2,7 @@ import {ContactUpdateError} from '../../src/lib/update-contact';
 import { AttachmentError } from '../../src/lib/attachments';
 import { AudioTranscriptionError } from '../../src/lib/audio-transcription';
 import { DocumentReadingError } from '../../src/lib/document-reading';
-import { EvolutionApiError, MessageImageError } from '../../src/lib/evolution';
+import { EvolutionApiError, ForwardSourceError, MessageImageError } from '../../src/lib/evolution';
 import { InsufficientScopeError, type McpErrorCode } from '../../src/lib/mcp';
 import { OptionsError } from '../../src/lib/mcp-options';
 import { PdfProcessingError } from '../../src/lib/pdf-policy';
@@ -74,6 +74,7 @@ export const toolErrorScenarios: Record<McpErrorCode, ErrorScenario> = {
   attachment_link_expired: classified(() => new AttachmentError('attachment_link_expired', 401, 'WaPilot attachment link has expired.'), { ...inspect, status: 401 }),
   attachment_configuration_error: classified(() => new AttachmentError('attachment_configuration_error', 500, 'WaPilot attachment size configuration is invalid.'), { ...operator, tool: 'get_message' }),
   responses_unavailable: { kind: 'mcp', ...inspect, status: 404 },
+  reaction_forward_unsupported: classified(() => new ForwardSourceError('reaction_forward_unsupported', 'WaPilot cannot forward a reaction.'), { ...correct, status: 422, tool: 'get_message' }, 'send_message'),
   invalid_options: classified(() => new OptionsError('invalid_options', 'WaPilot requires offset >= 0.'), correct, 'search_messages'),
   incompatible_include: classified(() => new OptionsError('incompatible_include', 'WaPilot cannot transcribe a video.'), { ...correct, tool: 'get_message' }),
   reactions_unavailable: { kind: 'mcp', ...operator, status: 502 },

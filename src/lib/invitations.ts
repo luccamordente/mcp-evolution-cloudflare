@@ -1,6 +1,7 @@
 import { createClerkClient } from '@clerk/backend';
 import { isClerkAPIResponseError } from '@clerk/backend/errors';
 import { browserOrigin } from './auth';
+import { activateClerkIdentity } from './clerk-activation';
 import type { Env } from '../types';
 
 export class InvitationError extends Error {
@@ -8,7 +9,6 @@ export class InvitationError extends Error {
 }
 
 type InvitationResult = { userId: string; state: 'pending' | 'awaiting_activation' | 'active' };
-type PendingUser = { id: string; email: string; status: string; clerkUserId: string | null; pendingAt: string | null };
 const conflict = () => new InvitationError(409, 'O estado desta conta exige conferência administrativa no WaPilot.');
 const unavailable = () => new InvitationError(503, 'Não foi possível conferir o convite ao WaPilot.');
 const canonicalEmail = (email: string) => email.trim().toLowerCase();
@@ -48,8 +48,10 @@ async function invitationState(client: ReturnType<typeof createClerkClient>, ema
 export async function inviteUser(env: Env, email: string): Promise<[InvitationResult, 200 | 201]> {
   const userId = crypto.randomUUID();
   const reserved = await env.DB.prepare("INSERT INTO users (id, email, status, invite_pending_at) VALUES (?, ?, 'disabled', ?) ON CONFLICT(email) DO NOTHING").bind(userId, email, new Date().toISOString()).run();
-  const owner = await env.DB.prepare('SELECT id, email, status, clerk_user_id AS clerkUserId, invite_pending_at AS pendingAt FROM users WHERE email = ?').bind(email).first<PendingUser>();
-  if (!owner || owner.status !== 'disabled' || !owner.pendingAt || owner.clerkUserId) throw conflict();
+  const owner = await env.DB.prepare(`SELECT id FROM users
+    WHERE email = ? AND status = 'disabled' AND clerk_user_id IS NULL AND invite_pending_at IS NOT NULL AND invite_pending_at != ''`)
+    .bind(email).first<{ id: string }>();
+  if (!owner) throw conflict();
   const client = createClerkClient({ secretKey: env.CLERK_SECRET_KEY, publishableKey: env.CLERK_PUBLISHABLE_KEY });
   const state = await invitationState(client, email).catch(clerkFailure);
   if (state === 'revoked' || state === 'expired') throw conflict();
@@ -62,20 +64,7 @@ export async function inviteUser(env: Env, email: string): Promise<[InvitationRe
 }
 
 export async function activateInvitedUser(env: Env, userId: string, clerkUserId: string): Promise<InvitationResult> {
-  const owner = await env.DB.prepare('SELECT id, email, status, clerk_user_id AS clerkUserId, invite_pending_at AS pendingAt FROM users WHERE id = ?').bind(userId).first<PendingUser>();
-  if (!owner || !((owner.status === 'disabled' && owner.pendingAt && !owner.clerkUserId) || (owner.status === 'active' && owner.clerkUserId === clerkUserId && !owner.pendingAt))) throw conflict();
-  const client = createClerkClient({ secretKey: env.CLERK_SECRET_KEY, publishableKey: env.CLERK_PUBLISHABLE_KEY });
-  const user = await client.users.getUser(clerkUserId).catch(error => {
-    if (isClerkAPIResponseError(error) && error.status === 404) throw conflict();
-    return clerkFailure(error);
-  });
-  if (!user || ('deleted' in user && user.deleted === true) || !Array.isArray(user.emailAddresses)) throw conflict();
-  const primary = user.emailAddresses.find(address => address.id === user.primaryEmailAddressId);
-  if (user.id !== clerkUserId || user.banned !== false || user.locked || user.deprovisioned || !primary || primary.verification?.status !== 'verified' || canonicalEmail(primary.emailAddress) !== owner.email) throw conflict();
-  if (owner.status === 'disabled') await env.DB.prepare(`UPDATE users SET clerk_user_id = ?1, status = 'active', invite_pending_at = NULL, updated_at = datetime('now')
-    WHERE id = ?2 AND email = ?3 AND status = 'disabled' AND invite_pending_at = ?4 AND clerk_user_id IS NULL
-    AND NOT EXISTS (SELECT 1 FROM users WHERE clerk_user_id = ?1 AND id != ?2)`).bind(clerkUserId, userId, owner.email, owner.pendingAt).run();
-  const current = await env.DB.prepare('SELECT status, clerk_user_id AS clerkUserId, invite_pending_at AS pendingAt FROM users WHERE id = ?').bind(userId).first<Pick<PendingUser, 'status' | 'clerkUserId' | 'pendingAt'>>();
-  if (current?.status !== 'active' || current.clerkUserId !== clerkUserId || current.pendingAt) throw conflict();
-  return { userId, state: 'active' };
+  const result = await activateClerkIdentity(env, clerkUserId, { userId }).catch(clerkFailure);
+  if (result.state !== 'active') throw conflict();
+  return result;
 }

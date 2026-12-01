@@ -71,7 +71,9 @@ try {
   const input = parseEnv(await optionalFile(resolve(root, '.env.clerk')) ?? '');
   const adminEmail = input.CLERK_TEST_ADMIN_EMAIL?.trim().toLowerCase();
   if (!/^pk_test_[A-Za-z0-9+/=]+$/.test(input.CLERK_PUBLISHABLE_KEY ?? '') || !/^sk_test_[A-Za-z0-9_-]+$/.test(input.CLERK_SECRET_KEY ?? '') || !adminEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) throw new SetupError('Informe as chaves Clerk development e o e-mail de teste em .env.clerk.');
-  if (Object.keys(input).some(name => !['CLERK_PUBLISHABLE_KEY', 'CLERK_SECRET_KEY', 'CLERK_TEST_ADMIN_EMAIL'].includes(name))) throw new SetupError('.env.clerk aceita somente as duas chaves Clerk development e CLERK_TEST_ADMIN_EMAIL.');
+  const activationBindings = ['CLERK_AUTO_ACTIVATION_FROM', 'CLERK_WEBHOOK_SIGNING_SECRET'] as const;
+  const supported = new Set(['CLERK_PUBLISHABLE_KEY', 'CLERK_SECRET_KEY', 'CLERK_TEST_ADMIN_EMAIL', ...activationBindings]);
+  if (Object.keys(input).some(name => !supported.has(name))) throw new SetupError('Use somente as variáveis documentadas em .env.clerk.example.');
   if (process.argv.slice(2).some(arg => arg !== '--prepare')) throw new SetupError('Use dev:clerk ou dev:clerk -- --prepare, sem opções adicionais do Wrangler.');
   const origin = process.argv.includes('--prepare') ? undefined : tailscaleOrigin();
   await mkdir(state, { recursive: true, mode: 0o700 });
@@ -92,7 +94,14 @@ try {
   config.vars.ADMIN_EMAILS = adminEmail;
   if (origin) { config.vars.MCP_PUBLIC_URL = origin; config.dev.host = new URL(origin).host; }
   await writeFile(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
-  await writeFile(envPath, Object.entries({ CLERK_PUBLISHABLE_KEY: input.CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY: input.CLERK_SECRET_KEY, TOKEN_ENCRYPTION_KEY: secrets.encryptionKey, CONSENT_SECRET: secrets.consentSecret }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o600 });
+  const runtimeBindings = {
+    CLERK_PUBLISHABLE_KEY: input.CLERK_PUBLISHABLE_KEY,
+    CLERK_SECRET_KEY: input.CLERK_SECRET_KEY,
+    TOKEN_ENCRYPTION_KEY: secrets.encryptionKey,
+    CONSENT_SECRET: secrets.consentSecret,
+    ...Object.fromEntries(activationBindings.filter(name => input[name]).map(name => [name, input[name]])),
+  };
+  await writeFile(envPath, Object.entries(runtimeBindings).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join('\n') + '\n', { mode: 0o600 });
   process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = 'false';
   process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'true';
   const childEnv = { ...process.env, WRANGLER_SEND_METRICS: 'false' };

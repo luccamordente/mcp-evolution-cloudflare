@@ -40,6 +40,18 @@ async function start() {
       return;
     }
     if (config.mode === 'message') return;
+    if (config.mode === 'first-access') {
+      if (!clerk.session) { notify('Sua sessão expirou. Recarregue a página para entrar novamente.'); return; }
+      const csrf = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('__Host-wapilot_csrf='))?.split('=')[1] ?? '';
+      const response = await fetch('/auth/first-access?' + new URLSearchParams({ returnTo: config.returnTo }), {
+        method: 'POST', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
+        headers: { 'X-WaPilot-CSRF': csrf },
+      });
+      const result = await response.json() as { error?: string; returnTo?: string };
+      if (response.ok && result.returnTo) window.location.replace(result.returnTo);
+      else notify(result.error ?? 'Não foi possível verificar seu acesso. Recarregue a página para tentar novamente.');
+      return;
+    }
     if (clerk.session) { window.location.replace(config.returnTo); return; }
     const target = document.getElementById('clerk-auth') as HTMLDivElement | null;
     if (!target) return;

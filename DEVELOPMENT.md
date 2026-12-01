@@ -81,6 +81,12 @@ A identidade do bearer chega ao servidor como `ctx.props.user`. As ferramentas q
 
 A busca depende da retenção de mensagens no Evolution Go, incluindo `DATABASE_SAVE_MESSAGES=true`; não garante todo o histórico do WhatsApp, e um resultado vazio é inconclusivo. O fork não oferece listagem de chats. Ajustes de contrato devem ficar concentrados em `src/lib/evolution.ts`, com testes mockados das rotas reais. Para o filtro de conversa, `test/mcp-messages.test.ts` exercita o caminho MCP até o cliente Evolution real com D1 e HTTP simulados; testes de schema e rotas complementam validação e serialização. Esses testes verificam o contrato emitido, sem comprovar a versão ou a retenção da instância de produção.
 
+## Ativação automática de acesso
+
+`npx vitest run test/clerk-activation.test.ts` roda o Worker publicado no workerd, com migrations no D1 local, chaves de teste, Backend API simulado e assinaturas Svix verificadas pelo SDK Clerk. A suíte cobre ativação por webhook e primeiro acesso, verificação tardia, reserva, corte, bloqueios, handshake, CSRF e retorno ao consentimento. A fixture é descartável e funciona sem credenciais externas.
+
+Para homologar no perfil `dev:clerk`, confirme Invite-only na instância development. Adicione a data UTC `CLERK_AUTO_ACTIVATION_FROM` e o segredo do endpoint development `CLERK_WEBHOOK_SIGNING_SECRET` ao `.env.clerk` local, conforme o exemplo. A preparação copia esses valores opcionais para o `runtime.env` privado. O receptor `POST /webhooks/clerk` precisa de um endereço HTTPS que o Clerk consiga alcançar. Para testar a assinatura fora da tailnet, use um encaminhamento HTTPS autorizado que exponha somente esse POST ao Worker local. A sessão de primeiro acesso continua na origem privada configurada. Siga o [procedimento de habilitação e homologação](docs/CLERK-OPERATIONS.md#habilitar-a-ativação-automática-de-acesso).
+
 ## Clerk development na tailnet privada
 
 `npm run dev:clerk` usa `src/worker.ts` com autenticação Clerk real em
@@ -88,7 +94,7 @@ A busca depende da retenção de mensagens no Evolution Go, incluindo `DATABASE_
 Cada desenvolvedor conecta a própria máquina à própria tailnet; o comando lê
 `Self.DNSName` de `tailscale status --json`, sem hostname compartilhado ou entrada
 de origem em `.env.clerk`. O perfil independente `wrangler.clerk-test.jsonc` usa
-`ENVIRONMENT=clerk-test`: login nunca cria, vincula ou ativa uma conta D1.
+`ENVIRONMENT=clerk-test`, com ativação automática desabilitada por padrão.
 Não herda rotas de produção, AI, filas, Cron, serviços, DO ou Containers; Docker
 não é necessário. D1/KV têm IDs sintéticos e `remote:false`, e o runtime e o proxy
 são iniciados com bindings remotos desativados. O mock em `127.0.0.1:8794` aceita

@@ -48,6 +48,23 @@ export async function eventRuntime(sender: (request: Request) => Promise<Respons
       env = fixtureEnv(env);
       const url = new URL(request.url);
       if (request.headers.has('x-fixture-db-failure')) env.DB = { prepare() { throw new Error('private fixture database password=do-not-return'); } };
+      if (request.headers.has('x-fixture-d1-write-barrier')) {
+        const db = env.DB;
+        env.DB = { prepare(sql) {
+          return { bind(...params) {
+            const statement = db.prepare(sql).bind(...params);
+            return {
+              all: statement.all.bind(statement),
+              first: statement.first.bind(statement),
+              async run() {
+                const barrier = await fetch('https://d1-barrier.invalid/');
+                if (!barrier.ok) throw new Error('D1 write barrier failed');
+                return statement.run();
+              },
+            };
+          } };
+        } };
+      }
       if (request.headers.has('x-fixture-provider-failure')) {
         const kv = env.OAUTH_KV;
         env.OAUTH_KV = {get:kv.get.bind(kv),put:kv.put.bind(kv),delete:kv.delete.bind(kv),list:async()=>{throw new Error('private fixture payload token=do-not-return');}};

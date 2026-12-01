@@ -24,7 +24,7 @@ Não há replay: somente mensagens novas recebidas durante a vigência de uma as
 
 A decisão de transição inclui excluir os registros legados de `webhook_events` e `outbound_messages`, sem importar conteúdo para o novo modelo, preservando conexões, autorizações e auditoria operacional. A migration `0009_drop_legacy_message_storage.sql` está preparada e testada localmente; o [registro de publicação de 08/11/2026](../DEPLOY.md#publicação-controlada-de-mcp-events-em-8-de-novembro-de-2026-utc) informa que ela não foi autorizada nem aplicada remotamente. Publicar o código compatível e excluir os dados legados são etapas distintas; o [procedimento de transição](../DEPLOY.md#procedimento-da-transição-de-mensagens) rege uma eventual aplicação autorizada.
 
-Assinaturas têm prazo padrão e máximo de sete dias por vigência, respeitando pedidos menores. A renovação pelo cliente pode prolongar o acompanhamento; sem renovação, a assinatura expira. Pedidos sem expiração também recebem prazo finito.
+Assinaturas dos métodos MCP Events têm prazo padrão e máximo de sete dias por vigência, respeitando pedidos menores. A renovação pelo cliente pode prolongar o acompanhamento. Pedidos sem expiração nesses métodos recebem prazo finito. A ferramenta de fallback `manage_webhook_subscription` oferece a opção de vigência sem expiração descrita em [TOOLS.md](../TOOLS.md#assinaturas-por-webhook-para-clientes-sem-mcp-events).
 
 As instruções orientam o agente a encerrar o acompanhamento por pedido do usuário ou quando o objetivo de acompanhamento estiver cumprido. Uma mensagem recebida de terceiros não é, por si só, autorização para cancelar; o encerramento efetivo ocorre pelo cliente via `events/unsubscribe`.
 

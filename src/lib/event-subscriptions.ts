@@ -4,6 +4,13 @@ import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
 const pageSize = 20;
+// Keep the indexed expiry column and its ordering for subscriptions without a deadline.
+export const NO_SUBSCRIPTION_EXPIRY = Number.MAX_SAFE_INTEGER;
+
+export function subscriptionExpiryDate(expiresAt: number): string | null {
+  return expiresAt === NO_SUBSCRIPTION_EXPIRY ? null : new Date(expiresAt).toISOString();
+}
+
 type Cursor = { time: number; id: string };
 type Scope = { userId: string; connectionId: string };
 type SubscriptionDelivery =
@@ -146,7 +153,7 @@ export async function describeEventSubscriptions(rows: SubscriptionRecord[], oau
       ...delivery,
       eventName: row.eventName, conversationId: row.conversationId,
       activatedAt: new Date(row.activatedAt).toISOString(),
-      ...(state === 'active' ? { expiresAt: new Date(row.expiresAt).toISOString() } : { endedAt: new Date(row.expiresAt).toISOString() }),
+      ...(state === 'active' ? { expiresAt: subscriptionExpiryDate(row.expiresAt) } : { endedAt: new Date(row.expiresAt).toISOString() }),
       state, authorization,
     };
   });

@@ -307,6 +307,7 @@ it('shows subscription details and delivery results for the selected connection'
     destination: null,
     conversationId: '120000000000000001@g.us',
     authorization: 'unavailable',
+    expiresAt: null,
   };
   const subscriptionPath = '/connections/api/connections/one/subscriptions';
   let stopped = false;
@@ -346,6 +347,7 @@ it('shows subscription details and delivery results for the selected connection'
     expect(summary.textContent).not.toContain(item.callbackUrl);
     expect(filteredRow.querySelector('summary')?.textContent).toContain('Uma conversa específica');
     expect(filteredRow.querySelector('.subscription-status.is-warning')?.textContent).toBe('Autorização não verificada');
+    expect(filteredRow.querySelector('.subscription-timing')?.textContent).toBe('Sem expiração');
     expect(fetcher.mock.calls.some(([path]) => path === subscriptionPath + '/' + item.id)).toBe(false);
     expect(dom.window.getComputedStyle(section.querySelector('[data-load-subscriptions]')!).display).toBe('none');
     summary.click();

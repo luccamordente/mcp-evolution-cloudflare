@@ -32,6 +32,7 @@ async function watch() {
   const subscription = await call({ operation: 'subscribe', url, senderKey: key, filter });
   expect(subscription).toMatchObject({ result: { structuredContent: { data: { subscriptionId: expect.stringMatching(/^sub_/) } } } });
   const subscriptionId: string = subscription.result.structuredContent.data.subscriptionId;
+  const refreshBefore: string = subscription.result.structuredContent.data.refreshBefore;
   async function emit(id: string, chat: string, senderAlt?: string) {
     const payload = { jsonapi: { version: '1.1' }, meta: { event: 'Message', instanceId: hook.instanceId }, data: {
       type: 'message', id, attributes: { at: Date.now() + 10, encodingFormat: 'text/plain', body: { text: `Preview ${id}` } },
@@ -41,7 +42,7 @@ async function watch() {
     expect(response.status).toBe(202);
     return fixture.published.splice(0);
   }
-  return { owner, url, filter, subscriptionId, call, emit };
+  return { owner, url, filter, subscriptionId, refreshBefore, call, emit };
 }
 
 function delivery(id: unknown) {
@@ -49,29 +50,44 @@ function delivery(id: unknown) {
     .bind(id).first<{ state: string; body: string | null; result_code: string | null; next_attempt_at: number }>();
 }
 
-it('delivers only the selected chat, matches a verified direct-chat alias, and honors unsubscribe', async () => {
+it('delivers only the selected chat after the original expiry, matches a verified alias, and honors unsubscribe', async () => {
   receiver = async () => Response.json({ status: 200, body: '' });
   const initialRequests = requests.length;
-  const { url, emit, call, subscriptionId } = await watch();
-  expect(requests).toHaveLength(initialRequests);
-  expect(await emit('adjacent', otherConversation)).toEqual([]);
-  expect(await emit('group-participant', '1234@g.us', `${conversationId}@s.whatsapp.net`)).toEqual([]);
-  const jobs = await emit('match', '48231@lid', `${conversationId}:2@s.whatsapp.net`);
-  expect(jobs).toEqual([expect.any(String)]);
-  expect(await emit('match', `${conversationId}@s.whatsapp.net`)).toEqual([]);
-  await fixture.queue(jobs);
-  expect(requests.slice(initialRequests)).toEqual([{ kind: 'bearer', url, key, body: expect.any(String) }]);
-  expect(JSON.parse(String(requests[initialRequests].body))).toMatchObject({
-    name: 'message.received', data: { messageId: 'match', preview: 'Preview match' },
-  });
-  expect(await delivery(jobs[0])).toMatchObject({ state: 'accepted', body: null });
-  const stopped = await emit('pending-before-stop', conversationId);
-  expect(stopped).toHaveLength(1);
-  expect((await call({ operation: 'unsubscribe', subscriptionId })).result?.isError).not.toBe(true);
-  await fixture.queue(stopped);
-  expect(await delivery(stopped[0])).toMatchObject({ state: 'cancelled', body: null });
-  expect(await emit('after-stop', conversationId)).toEqual([]);
-  expect(requests).toHaveLength(initialRequests + 1);
+  const { owner, url, filter, emit, call, subscriptionId, refreshBefore } = await watch();
+  const extended = await call({ operation: 'subscribe', url, senderKey: key, filter, ttlMs: null });
+  expect(extended.result.structuredContent.data).toEqual({ subscriptionId, filter, refreshBefore: null });
+  const afterExpiry = Date.parse(refreshBefore) + 1;
+  await fixture.clock(afterExpiry);
+  try {
+    await fixture.scheduled(afterExpiry);
+    expect(requests).toHaveLength(initialRequests);
+    expect(await emit('adjacent', otherConversation)).toEqual([]);
+    expect(await emit('group-participant', '1234@g.us', `${conversationId}@s.whatsapp.net`)).toEqual([]);
+    const jobs = await emit('match', '48231@lid', `${conversationId}:2@s.whatsapp.net`);
+    expect(jobs).toEqual([expect.any(String)]);
+    expect(await emit('match', `${conversationId}@s.whatsapp.net`)).toEqual([]);
+    await fixture.queue(jobs);
+    expect(requests.slice(initialRequests)).toEqual([{ kind: 'bearer', url, key, body: expect.any(String) }]);
+    expect(JSON.parse(String(requests[initialRequests].body))).toMatchObject({
+      name: 'message.received', data: { messageId: 'match', preview: 'Preview match' },
+    });
+    expect(await delivery(jobs[0])).toMatchObject({ state: 'accepted', body: null });
+    const stopped = await emit('pending-before-stop', conversationId);
+    expect(stopped).toHaveLength(1);
+    const tokenResponse = await fixture.fetch('/oauth/token', { method: 'POST', body: new URLSearchParams({
+      grant_type: 'refresh_token', refresh_token: owner.refreshToken, client_id: owner.clientId, resource: 'https://mcp.invalid/mcp',
+    }) });
+    expect(tokenResponse.status).toBe(200);
+    const { access_token } = await tokenResponse.json() as { access_token: string };
+    const stoppedWatch = await fixture.rpc(access_token, 'tools/call', {
+      name: tool, arguments: { operation: 'unsubscribe', subscriptionId },
+    }, { 'Mcp-Name': tool });
+    expect(stoppedWatch.body.result.structuredContent.data).toEqual({ subscriptionId, state: 'cancelled' });
+    await fixture.queue(stopped);
+    expect(await delivery(stopped[0])).toMatchObject({ state: 'cancelled', body: null });
+    expect(await emit('after-stop', conversationId)).toEqual([]);
+    expect(requests).toHaveLength(initialRequests + 1);
+  } finally { await fixture.clock(); }
 });
 
 it('retries a receiver rate limit with the same event and ends an ambiguous subsequent result', async () => {
@@ -101,7 +117,7 @@ it('uses the current destination key for queued work and drops pending content a
   expect(jobs).toHaveLength(1);
   const initialRequests = requests.length;
   const newKey = 'rotated-routine-key';
-  const renewal = await call({ operation: 'subscribe', url, senderKey: newKey, filter });
+  const renewal = await call({ operation: 'subscribe', url, senderKey: newKey, filter, ttlMs: null });
   expect(renewal.result.isError).toBeFalsy();
   receiver = async () => Response.json({ status: 200, body: '' });
   await fixture.queue(jobs);

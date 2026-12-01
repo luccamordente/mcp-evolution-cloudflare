@@ -154,6 +154,7 @@ export const subscriptionScript = `
   const localCalendarDay = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 
   function subscriptionTiming(item, today) {
+    if (item.expiresAt === null) return '<span class="subscription-timing"><strong>Sem expiração</strong></span>';
     const date = item.endedAt || item.expiresAt;
     const days = (localCalendarDay(new Date(date)) - today) / 86400000;
     const action = item.state === 'expired' ? 'Expirou' : item.endedAt ? 'Encerrada' : 'Expira';

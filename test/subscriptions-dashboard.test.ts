@@ -115,7 +115,7 @@ it('shows redacted webhook details and the latest retained outcome through the a
     const conversationId = '5511999999999';
     const name = 'manage_webhook_subscription';
     const registered = await fixture.rpc(owner.accessToken, 'tools/call', {
-      name, arguments: { operation: 'subscribe', url: routineUrl, senderKey, filter: { connectionId, conversationId } },
+      name, arguments: { operation: 'subscribe', url: routineUrl, senderKey, filter: { connectionId, conversationId }, ttlMs: null },
     }, { 'Mcp-Name': name });
     expect(registered.body.result).toMatchObject({
       structuredContent: { data: { subscriptionId: expect.stringMatching(/^sub_/) } },
@@ -135,7 +135,7 @@ it('shows redacted webhook details and the latest retained outcome through the a
       ]);
     }
 
-    const subscription = { id, deliveryKind: 'webhook', destination: { label: 'Webhook', hostname: host }, conversationId, expiresAt: expect.any(String) };
+    const subscription = { id, deliveryKind: 'webhook', destination: { label: 'Webhook', hostname: host }, conversationId, expiresAt: null };
     const listResponse = await fixture.fetch(path(connectionId), { headers });
     expect(listResponse.status).toBe(200);
     expect(await listResponse.json()).toMatchObject({ subscriptions: [subscription] });

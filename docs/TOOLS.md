@@ -312,7 +312,7 @@ nova alteração é necessária.
 
 O HTTP autenticado anuncia `manage_webhook_subscription` quando o host de rotinas está configurado e a autorização OAuth inclui `mcp:read`. Clientes identificados como compatíveis com MCP Events usam os métodos `events/*`. Use a ferramenta quando o usuário pedir acompanhamento e o cliente não oferecer MCP Events.
 
-- `operation: "subscribe"` exige `url`, `senderKey` e `filter: { connectionId, conversationId }`. Use a URL HTTPS da rotina, a chave sem o prefixo `Bearer` e uma conversa exata de uma conexão própria. O resultado inclui `subscriptionId`, o filtro efetivo e `refreshBefore`. Repita a operação para renovar ou substituir a chave. A vigência padrão e máxima é de sete dias. Use `ttlMs` para solicitar um prazo menor.
+- `operation: "subscribe"` exige `url`, `senderKey` e `filter: { connectionId, conversationId }`. Use a URL HTTPS da rotina, a chave sem o prefixo `Bearer` e uma conversa exata de uma conexão própria. Omitir `ttlMs` define uma vigência de sete dias. Um inteiro positivo em `ttlMs` pede um prazo em milissegundos, limitado a sete dias. Envie `ttlMs: null` para uma assinatura sem expiração. O resultado inclui `subscriptionId`, o filtro efetivo e `refreshBefore`, que é `null` para uma assinatura sem expiração. Repita a operação com a mesma autorização, URL e filtro para renovar, alterar o prazo ou substituir a chave.
 - `operation: "unsubscribe"` exige `subscriptionId` e encerra a assinatura para a mesma autorização.
 
 A chave é cifrada e fica fora dos resultados da ferramenta. O evento `message.received` contém a prévia limitada e os IDs das novas mensagens recebidas. Use `get_message` se a prévia for insuficiente.

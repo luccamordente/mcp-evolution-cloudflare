@@ -2,6 +2,8 @@
 
 WaPilot exposes one fallback tool, `manage_webhook_subscription`, for agents using authenticated HTTP. Owners configure each watch through their MCP client.
 
+See the [Standard Webhooks implementation and cutover plan](MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) for the signed delivery follow-up.
+
 ## Contract
 
 | Operation | Arguments | Result |

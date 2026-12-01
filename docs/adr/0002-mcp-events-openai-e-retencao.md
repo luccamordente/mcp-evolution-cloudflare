@@ -8,6 +8,10 @@ Decisão discutida em 07/11/2026 e reconciliada com a implementação em 08/11/2
 
 Os contratos atuais estão em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assinaturas-mcp-events), [TOOLS.md](../TOOLS.md#assinaturas-mcp-events) e [DEPLOY.md](../DEPLOY.md#filas-e-retenção-de-mcp-events). Os registros de publicação nesses documentos são evidências datadas, não garantias permanentes do ambiente remoto.
 
+## Evolução planejada do escopo
+
+O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Para MCP Events nativo, `message.received` continua reservado a mensagens recebidas, e `message.sent` fica para uma assinatura separada em uma entrega futura. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
+
 ## Decisões confirmadas
 
 O WaPilot não mantém um histórico próprio de conversas. Assinaturas são persistidas durante sua vigência e a retenção temporária de conteúdo se limita ao necessário para entregar notificações correspondentes a assinaturas ativas e autorizadas; recebimentos sem assinatura interessada não justificam armazenar seu conteúdo.
@@ -16,11 +20,11 @@ O evento inicial é `message.received`, somente para mensagens novas recebidas, 
 
 O código não lê nem grava o cache local de conteúdo enviado ou o arquivo geral de webhooks. Listagem, leitura integral e encaminhamento dependem da retenção do provedor, aceitando que mensagens ausentes nele fiquem indisponíveis; o envio continua devolvendo o identificador da mensagem. Essa escolha reduz a retenção local de conteúdo e elimina a manutenção de um segundo histórico.
 
-As notificações contêm identificadores, autor, horário, tipo e prévia de até 2.000 pontos de código Unicode do texto. Mídia contém somente metadados, sem arquivos ou URLs privadas. A ferramenta `get_message` consulta o texto integral e os metadados ainda disponíveis no provedor, sem novo cache; conteúdo ausente tem resultado explícito de indisponibilidade, e mídia continua nas ferramentas específicas. O prazo da assinatura não representa garantia de retenção da mensagem.
+As notificações de `message.received` do MCP Events nativo contêm identificadores, autor, horário, tipo e prévia de até 2.000 pontos de código Unicode do texto. Mídia contém somente metadados, sem arquivos ou URLs privadas. A ferramenta `get_message` consulta o texto integral e os metadados ainda disponíveis no provedor, sem novo cache; conteúdo ausente tem resultado explícito de indisponibilidade, e mídia continua nas ferramentas específicas. O prazo da assinatura não representa garantia de retenção da mensagem.
 
 Notificações pendentes podem ser entregues por até uma hora do recebimento. O conteúdo é apagado após aceite HTTP `2xx`, vencimento ou invalidação; identificadores para deduplicação e resultado operacional podem permanecer por até 24 horas desde o recebimento, sem texto. Filas transportam somente IDs. A retenção de controle das assinaturas e da revogação é distinta e está em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assinaturas-mcp-events).
 
-Não há replay: somente mensagens novas recebidas durante a vigência de uma assinatura podem gerar notificações. Novas tentativas de uma entrega já pendente permanecem permitidas dentro do prazo operacional. A deduplicação por identificadores também se limita a 24 horas; uma retransmissão arbitrariamente tardia pode voltar a notificar uma assinatura continuamente ativa.
+A entrega é ao vivo e considera apenas mensagens novas durante a vigência da assinatura. Novas tentativas de uma entrega já pendente permanecem permitidas dentro do prazo operacional. A deduplicação por identificadores também se limita a 24 horas; uma retransmissão arbitrariamente tardia pode voltar a notificar uma assinatura continuamente ativa.
 
 A decisão de transição inclui excluir os registros legados de `webhook_events` e `outbound_messages`, sem importar conteúdo para o novo modelo, preservando conexões, autorizações e auditoria operacional. A migration `0009_drop_legacy_message_storage.sql` está preparada e testada localmente; o [registro de publicação de 08/11/2026](../DEPLOY.md#publicação-controlada-de-mcp-events-em-8-de-novembro-de-2026-utc) informa que ela não foi autorizada nem aplicada remotamente. Publicar o código compatível e excluir os dados legados são etapas distintas; o [procedimento de transição](../DEPLOY.md#procedimento-da-transição-de-mensagens) rege uma eventual aplicação autorizada.
 

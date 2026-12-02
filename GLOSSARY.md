@@ -71,12 +71,18 @@ _Avoid_: token da instância, nome da instância, ID da instância
 Pessoa autorizada a consultar a visão agregada de usuários, conexões e autorizações do serviço, emitir convites e ativar o acesso de pessoas convidadas. Lucca e Heitor exercem esse papel com as mesmas permissões; o painel administrativo continua somente leitura.
 
 **Convite de acesso**:
-Aprovação para uma pessoa iniciar seu cadastro no WaPilot, ainda sujeita à ativação administrativa antes de operar os dados do serviço.
+Aprovação para uma pessoa iniciar seu cadastro no WaPilot. Quando emitido pelo WaPilot, cria uma reserva de acesso.
 _Avoid_: autorização OAuth, registro de conexão
 
 **Ativação de acesso**:
-Liberação deliberada da identidade aprovada de uma pessoa para operar seus dados no WaPilot.
+Liberação de acesso para uma pessoa com e-mail primário verificado e vínculo ativo no WaPilot. Pode ocorrer automaticamente para contas elegíveis ou por conferência administrativa.
 _Avoid_: aceitação do convite, pareamento do WhatsApp
+
+**Reserva de acesso**:
+Registro desativado no WaPilot, associado a um e-mail exato e com convite pendente. A ativação reaproveita o identificador interno. O cancelamento encerra a pendência e mantém o registro desativado.
+
+**Primeiro acesso**:
+Verificação iniciada pelo navegador após o cadastro ou login de uma pessoa com sessão válida e sem vínculo no WaPilot. Uma conta elegível recebe seu vínculo ativo e segue para o destino original.
 
 **Painel administrativo**:
 Superfície de leitura usada por administradores operacionais para observar o estado agregado do serviço. Não inclui criação de instâncias, revogação de autorizações ou alterações nas conexões.

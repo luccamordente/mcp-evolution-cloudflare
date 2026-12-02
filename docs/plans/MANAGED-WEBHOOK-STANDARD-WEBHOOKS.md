@@ -1,6 +1,6 @@
 # Standard Webhooks for managed subscriptions
 
-Update outbound callbacks created by `manage_webhook_subscription` to use the [Standard Webhooks v1.0.0 specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md). The first release also restores inbound group delivery and adds own-message delivery to this tool. Preserve the OAuth and connection checks and the exact conversation filter. Native MCP Events outbound subscriptions are a separate follow-up.
+Update outbound callbacks created by `manage_webhook_subscription` to use the [Standard Webhooks v1.0.0 specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md). The first release also restores inbound group delivery and adds own-message delivery to this tool. Preserve the OAuth and connection checks and the exact conversation filter. Bidirectional native MCP Events is a separate follow-up.
 
 ## Tool and receiver contract
 
@@ -51,6 +51,12 @@ Run `npm run check`, `npm --prefix sender test`, `npm run test:sender-container`
 
 ## Native MCP Events follow-up
 
-Add a distinct `message.sent` event to native `events/list` and make it selectable through `events/subscribe`. Existing `message.received` subscriptions continue to receive incoming messages. Reuse the validated outbound observation and WaPilot’s direction vocabulary, then check the pinned MCP and client profile contracts, event name storage constraints, subscription identity, and native client discovery with a separate acceptance suite and rollout. Keep this work outside the managed release gate.
+Advertise one `message.activity` subscription for new messages through native `events/list`. The [MCP Events profile](https://developers.openai.com/plugins/build/mcp-events#define-an-event) lets each event declare its subscription arguments in `inputSchema`. Add an optional `arguments.events` array to the existing connection and conversation filters. Omission subscribes to both `message.received` and `message.sent`. A caller can pass either kind alone or both in any order. Reject an empty list, duplicate entries, and unknown kinds. Apply the selection before content is queued.
+
+Use `name: "message.activity"` in every application callback for that subscription, as [required by the MCP Events profile](https://developers.openai.com/plugins/build/mcp-events#send-an-event). Put the specific kind in `data.event` and the direction in `data.direction`. Reuse the validated inbound and outbound observations and preserve the native preview contract.
+
+Canonicalize the selected set for subscription identity. An omitted array and either ordering of an explicit two-kind array resolve to the same subscription. A one-kind subscription has a distinct identity. Apply the same canonicalization to subscribe, refresh, and unsubscribe. Extend the event name storage constraint with a migration that preserves existing records and their references. Continue to renew and stop existing `message.received` subscriptions with their original identity and inbound-only behavior. An owner can switch to the new default by stopping the old subscription and explicitly creating a `message.activity` subscription. Use history to check any gap between the two.
+
+Use a separate acceptance suite and rollout outside the managed release gate. Verify discovery and argument pass-through in the real client, default delivery in both directions, each one-kind filter, invalid arguments, renewal and cancellation across equivalent argument forms, and the unchanged scope of existing subscriptions. Check transport and envelopes against the [pinned MCP revision](https://modelcontextprotocol.io/specification/2026-07-28).
 
 Plan baseline is local commit `1f73a1b`. Production inventory, provider payload capture, controlled verification, live acceptance, and publication remain release steps.

@@ -10,7 +10,7 @@ Os contratos atuais estão em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assi
 
 ## Evolução planejada do escopo
 
-O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Para MCP Events nativo, `message.received` continua reservado a mensagens recebidas, e `message.sent` fica para uma assinatura separada em uma entrega futura. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
+O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Uma entrega futura de MCP Events nativo oferecerá `message.activity`, uma assinatura que inclui mensagens recebidas e enviadas por padrão. O argumento opcional `events` permite selecionar os tipos de mensagem. As assinaturas existentes de `message.received` continuam recebendo somente mensagens de entrada. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
 
 ## Decisões confirmadas
 

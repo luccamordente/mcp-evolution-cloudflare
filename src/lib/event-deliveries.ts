@@ -1,6 +1,7 @@
 import type { Env } from '../types';
 import { decryptToken } from './crypto';
-import { eventAuthorizationValid, eventWebhookHeaders, type EventGrantReader, type EventPrincipal } from './mcp-events';
+import { eventAuthorizationValid, invalidateEventGrant, type EventGrantReader, type EventPrincipal } from './mcp-events';
+import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
@@ -8,17 +9,34 @@ import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message'
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 type Subscription = {id:string; user_id:string; provider_user_id:string; grant_id:string; client_id:string; resource:string; connection_id:string; activated_at:number; expires_at:number; state:string; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null; callback_url:string; destination_id:string|null};
 type Delivery = {id:string; subscription_id:string; event_id:string; body:string; deadline_at:number; lease_until:number; attempts:number};
-type BearerDestination = {url:string; encrypted_key:string; version:number};
+type RoutineDestination = {
+  url: string;
+  delivery_mode: 'managed' | 'legacy';
+  version: number;
+  bearer_enabled: number;
+  retry_safe: number;
+  encrypted_key: string | null;
+  signing_key_hash: string | null;
+  encrypted_signing_key: string | null;
+  previous_signing_key_hash: string | null;
+  encrypted_previous_signing_key: string | null;
+  previous_signing_key_until: number | null;
+};
 const destinationJoin = `LEFT JOIN webhook_destinations d ON d.id = s.destination_id AND d.user_id = s.user_id
   AND d.connection_id = s.connection_id AND d.grant_id = s.grant_id`;
 const readyCallback = `((s.destination_id IS NULL AND s.encrypted_secret IS NOT NULL)
-  OR (d.hostname = ? AND d.encrypted_key IS NOT NULL AND (d.grant_expires_at IS NULL OR d.grant_expires_at > ?)))`;
+  OR (d.hostname = ? AND d.delivery_enabled = 1 AND (d.delivery_mode = 'managed' OR (d.delivery_mode = 'legacy' AND d.encrypted_key IS NOT NULL))
+    AND (d.grant_expires_at IS NULL OR d.grant_expires_at > ?)))`;
 const uncertainDelivery = `UPDATE event_deliveries SET state = 'failed', body = NULL, lease_token = NULL, lease_until = NULL,
   result_code = 'delivery_unknown' WHERE state = 'delivering' AND result_code = 'sending_bearer'
   AND min(lease_until, deadline_at, expires_at) <= ?`;
 function principal(row: Subscription): EventPrincipal { return {userId:row.user_id,providerUserId:row.provider_user_id,grantId:row.grant_id,clientId:row.client_id,resource:row.resource}; }
 function record(value:unknown): Record<string,unknown> {return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string,unknown> : {};}
 function text(value:unknown,limit:number): value is string {return typeof value === 'string' && value.length<=limit && value.trim().length > 0;}
+
+const directChat = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/;
+const mimeTypePattern = /^[\w.+-]+\/[\w.+-]+$/;
+const previewFormat = /^(text\/plain|image\/[\w.+-]+|audio\/[\w.+-]+|video\/[\w.+-]+|application\/(pdf|octet-stream))$/;
 
 function notification(connectionId:string, item:Record<string,unknown>) {
   const meta=record(item.meta), attributes=record(item.attributes), body=record(attributes.body);
@@ -27,37 +45,73 @@ function notification(connectionId:string, item:Record<string,unknown>) {
   const author=record(record(record(item.relationships).author).data).id;
   const at=attributes.at, format=attributes.encodingFormat;
   if ([item.id,meta.chat,author].some(value=>typeof value==='string' && value.length>200) || typeof format==='string' && format.length>127) return 'oversized';
-  if (meta.fromMe === true || 'protocolKey' in meta || typeof format==='string' && !(/^(text\/plain|image\/[\w.+-]+|audio\/[\w.+-]+|video\/[\w.+-]+|application\/(pdf|octet-stream))$/.test(format))) return 'unsupported';
-  if (item.type !== 'message' || !text(item.id,200) || meta.fromMe !== false
+  if ('protocolKey' in meta) return 'unsupported';
+  if (item.type !== 'message' || !text(item.id,200) || typeof meta.fromMe !== 'boolean'
     || !text(meta.chat,200) || !text(author,200) || typeof at !== 'number' || !Number.isFinite(at) || Math.abs(at)>8640000000000000
     || !text(format,127)) return 'invalid';
-  if (isReactionDiagnostic(contentDiagnosticSchema.safeParse(meta.content).data)) return 'unsupported';
-  const media=record(Array.isArray(body.medias) ? body.medias[0] : body.media);
-  if (format === 'text/plain' ? typeof body.text !== 'string' : !Object.keys(media).length) return 'invalid';
-  const points:string[]=[];
-  for (const point of typeof body.text === 'string' ? body.text : '') {
-    points.push(point);
-    if (points.length===2001) break;
-  }
-  const mimeType=text(media.encodingFormat,127) && /^[\w.+-]+\/[\w.+-]+$/.test(media.encodingFormat) ? media.encodingFormat : format;
-  const fileName=text(media.fileName,255) ? media.fileName : text(attributes.filename,255) ? attributes.filename : undefined;
-  const size=media.fileSize ?? media.size;
-  const timestamp=new Date(at).toISOString();
-  return {connectionId,conversationId:meta.chat,messageId:item.id,author,timestamp,type:format,preview:points.slice(0,2000).join(''),previewTruncated:points.length>2000,
-    ...(format !== 'text/plain' ? {media:{mimeType,...(fileName ? {fileName} : {}),...(typeof size === 'number' && Number.isSafeInteger(size) && size>=0 ? {size} : {})}} : {})};
+  if (!mimeTypePattern.test(format) || format.startsWith('application/vnd.whatsapp.')
+    || isReactionDiagnostic(contentDiagnosticSchema.safeParse(meta.content).data)) return 'unsupported';
+  const media = Array.isArray(body.medias) ? body.medias.map(record) : [record(body.media)];
+  const hasAttachment = !!media[0] && Object.keys(media[0]).length > 0;
+  const hasText = format === 'text/plain' && typeof body.text === 'string';
+  if (!previewFormat.test(format) && !hasAttachment) return 'unsupported';
+  if (!hasText && !hasAttachment) return 'invalid';
+  const attachments = media.filter(entry => Object.keys(entry).length).map((entry, index) => {
+    const mimeType = text(entry.encodingFormat,127) && mimeTypePattern.test(entry.encodingFormat) ? entry.encodingFormat : format;
+    const fileName = text(entry.fileName,255) ? entry.fileName : index === 0 && text(attributes.filename,255) ? attributes.filename : undefined;
+    const size = entry.fileSize ?? entry.size;
+    return { mimeType, fileName, size: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : undefined };
+  });
+  return {
+    direction: meta.fromMe ? 'outbound' as const : 'inbound' as const,
+    previewEligible: !meta.fromMe && (format === 'text/plain' ? hasText : previewFormat.test(format)),
+    content: typeof body.text === 'string' ? body.text : '',
+    attachments,
+    data: { connectionId, conversationId: meta.chat, messageId: item.id, author, timestamp: new Date(at).toISOString(), type: format },
+  };
 }
 
-function conversationIds(item:Record<string,unknown>, chat:string): string[] {
-  const ids=[chat], alternate=record(item.meta).senderAlt;
-  const direct=/^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/;
+function conversationIds(item:Record<string,unknown>, chat:string, own:boolean): string[] {
+  const ids=[chat], meta=record(item.meta);
+  const alternate=own ? meta.recipientAlt : meta.senderAlt;
   // A group sender is not an alternate identity for the group conversation.
-  if (direct.test(chat) && text(alternate,200) && direct.test(alternate)) ids.push(alternate);
+  if (directChat.test(chat) && text(alternate,200) && directChat.test(alternate)) ids.push(alternate);
   for (const id of [...ids]) {
     const phone=/^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(id);
     if (phone) ids.push(phone[1],`${phone[1]}@s.whatsapp.net`);
   }
   if (/^\d+$/.test(chat)) ids.push(`${chat}@s.whatsapp.net`);
   return [...new Set(ids)];
+}
+
+type MessageNotification = Exclude<ReturnType<typeof notification>, string>;
+
+function managedMessageData(item: Record<string, unknown>, message: MessageNotification, eventName: string) {
+  const meta = record(item.meta);
+  const quoted = record(record(record(item.relationships).quoted).data).id;
+  const quote = [meta.quotedId, meta.quoted, quoted].find(value => text(value, 200));
+  return {
+    ...message.data,
+    direction: message.direction,
+    text: message.content,
+    senderAlt: text(meta.senderAlt, 200) && directChat.test(meta.senderAlt) ? meta.senderAlt : undefined,
+    recipientAlt: text(meta.recipientAlt, 200) && directChat.test(meta.recipientAlt) ? meta.recipientAlt : undefined,
+    quotedId: quote,
+    mentions: Array.isArray(meta.mentions) ? meta.mentions.filter(value => text(value, 200)) : undefined,
+    source: eventName === 'SendMessage' ? 'api' : undefined,
+    media: message.attachments[0],
+    attachments: message.attachments.length > 1 ? message.attachments : undefined,
+  };
+}
+
+function previewData(message: MessageNotification) {
+  const points: string[] = [];
+  for (const point of message.content) {
+    points.push(point);
+    if (points.length === 2001) break;
+  }
+  return { ...message.data, preview: points.slice(0, 2000).join(''), previewTruncated: points.length > 2000,
+    media: message.data.type === 'text/plain' ? undefined : message.attachments[0] };
 }
 
 /** A candidate marker gates the entire fan-out in one transaction, including no-interest sources. */
@@ -81,35 +135,70 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
   }
   const drops={invalid:0,unsupported:0,oversized:0};
   const callbackHost = env.WEBHOOK_ROUTINE_HOST ?? null;
-  if (eventName !== 'Message') {console.log(JSON.stringify({event:'mcp_events_ingress',connectionId:connection.id,...drops,unsupported:resources.length}));return;}
+  if (eventName !== 'Message' && eventName !== 'SendMessage') {console.log(JSON.stringify({event:'mcp_events_ingress',connectionId:connection.id,...drops,unsupported:resources.length}));return;}
   for (const item of resources) {
-    const data=notification(connection.id,item);
-    if (typeof data==='string') {drops[data]++;continue;}
-    const now=Date.now(), occurred=Date.parse(data.timestamp);
+    const now = Date.now();
+    const message=notification(connection.id,item);
+    if (typeof message==='string') {drops[message]++;continue;}
+    const { data, direction } = message;
+    const own = direction === 'outbound';
+    if (eventName === 'SendMessage' && !own) { drops.invalid++; continue; }
+    const occurred=Date.parse(data.timestamp);
     if (await env.DB.prepare('SELECT id FROM event_sources WHERE connection_id = ? AND message_id = ? AND expires_at > ?').bind(connection.id,data.messageId,now).first()) continue;
-    const conversations=conversationIds(item,data.conversationId);
-    const candidates=await env.DB.prepare(`SELECT s.* FROM event_subscriptions s ${destinationJoin}
+    const conversations=conversationIds(item,data.conversationId,own);
+    const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
+      d.version AS destination_version FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
+      ${message.previewEligible ? '' : "AND d.delivery_mode = 'managed'"}
       AND ${readyCallback} AND (s.conversation_id IS NULL OR s.conversation_id IN (${conversations.map(()=>'?').join(',')}))`)
-      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations).all<Subscription>();
-    const selected:Subscription[]=[];
+      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations)
+      .all<Subscription & { delivery_mode: 'native' | 'legacy' | 'managed'; destination_version: number | null }>();
+    const selected: typeof candidates.results = [];
     // An unavailable Provider must fail ingress before reserving the source marker.
-    for (const row of candidates.results) if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
+    for (const row of candidates.results) {
+      if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
+      else if (row.delivery_mode === 'managed') {
+        await env.DB.prepare(`UPDATE webhook_destinations SET delivery_enabled = 0, version = version + 1
+          WHERE id = ? AND version = ? AND delivery_mode = 'managed' AND delivery_enabled = 1`)
+          .bind(row.destination_id,row.destination_version).run();
+      }
+    }
     const source=crypto.randomUUID(), eventId='evt_'+crypto.randomUUID();
-    const body=JSON.stringify({eventId,name:'message.received',timestamp:data.timestamp,data,cursor:null});
-    if (new TextEncoder().encode(body).byteLength>256*1024) {selected.length=0;drops.oversized++;}
+    const managed = selected.some(sub => sub.delivery_mode === 'managed');
+    const preview = selected.some(sub => sub.delivery_mode !== 'managed');
+    const name = own ? 'message.sent' : 'message.received';
+    const managedBody = managed
+      ? JSON.stringify({ eventId, name, type: name, timestamp: data.timestamp, data: managedMessageData(item, message, eventName), cursor: null })
+      : null;
+    const oversized = managedBody !== null && new TextEncoder().encode(managedBody).byteLength > 256 * 1024;
+    if (oversized) drops.oversized++;
+    const previewBody = preview ? JSON.stringify({ eventId, name, timestamp: data.timestamp, data: previewData(message), cursor: null }) : null;
     const statements=[env.DB.prepare('INSERT OR IGNORE INTO event_sources (id,connection_id,message_id,received_at,expires_at) VALUES (?,?,?,?,?)').bind(source,connection.id,data.messageId,now,now+DAY)];
-    for (const sub of selected) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO event_deliveries (id,source_id,subscription_id,event_id,body,state,received_at,deadline_at,expires_at,next_attempt_at)
-      SELECT ?,?,?,?,?, 'pending',?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ?
-      JOIN users u ON u.id = s.user_id JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = u.id ${destinationJoin}
-      WHERE source.id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ? AND u.status = 'active'
-      AND ${readyCallback}
-      AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
-      .bind(crypto.randomUUID(),source,sub.id,eventId,body,now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,callbackHost,now,now));
+    for (const sub of selected) {
+      const isManaged = sub.delivery_mode === 'managed';
+      const rejected = isManaged && oversized;
+      const body = isManaged ? (rejected ? null : managedBody) : previewBody;
+      statements.push(env.DB.prepare(`INSERT OR IGNORE INTO event_deliveries
+        (id,source_id,subscription_id,event_id,body,state,result_code,received_at,deadline_at,expires_at,next_attempt_at)
+        SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ?
+        JOIN users u ON u.id = s.user_id JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = u.id ${destinationJoin}
+        WHERE source.id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ? AND u.status = 'active'
+        AND COALESCE(d.delivery_mode, 'native') = ? AND ${readyCallback}
+        AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
+        .bind(crypto.randomUUID(),source,sub.id,eventId,body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
+          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,now));
+    }
     await env.DB.batch(statements);
+    const selectedAt = Date.now();
     console.info(JSON.stringify({event:'mcp_events_selection',connectionId:connection.id,selectedSubscriptions:selected.length,outcome:selected.length?'selected':'no_subscriber'}));
     const deliveries=await env.DB.prepare("SELECT id FROM event_deliveries WHERE source_id = ? AND state = 'pending'").bind(source).all<{id:string}>();
-    for (const delivery of deliveries.results) if (!await publishDelivery(env,delivery.id,now)) console.log(JSON.stringify({event:'mcp_events_publication',failures:1}));
+    let published = 0;
+    for (const delivery of deliveries.results) {
+      if (await publishDelivery(env,delivery.id,Date.now())) published++;
+      else console.log(JSON.stringify({event:'mcp_events_publication',failures:1}));
+    }
+    if (managed) console.info(JSON.stringify({ event: 'managed_webhook_selection', eventId, occurredAt: occurred,
+      receivedAt: now, selectedAt, publicationFinishedAt: Date.now(), published, oversized }));
   }
   if (drops.invalid || drops.unsupported || drops.oversized) console.log(JSON.stringify({event:'mcp_events_ingress',connectionId:connection.id,...drops}));
 }
@@ -131,6 +220,16 @@ async function finish(db:D1Database,id:string,lease:string,state:string,result:s
     result_code = ?, body = NULL, lease_token = NULL, lease_until = NULL WHERE id = ? AND state = 'delivering' AND lease_token = ? AND lease_until > ? RETURNING state`)
     .bind(result,now,now,state,result,id,lease,now).first<{state:string}>();
   if (finished) console.log(JSON.stringify({event:'mcp_events_delivery',state:finished.state,count:1}));
+}
+
+async function stopGoneDestination(db: D1Database, id: string, lease: string, destinationId: string, version: number) {
+  await db.batch([
+    db.prepare(`UPDATE event_deliveries SET state = 'failed', body = NULL, result_code = 'http_410',
+      lease_token = NULL, lease_until = NULL WHERE id = ? AND state = 'delivering' AND lease_token = ? AND lease_until > ?`)
+      .bind(id, lease, Date.now()),
+    db.prepare(`UPDATE webhook_destinations SET delivery_enabled = 0, version = version + 1
+      WHERE id = ? AND version = ? AND delivery_mode = 'managed' AND changes() = 1`).bind(destinationId, version),
+  ]);
 }
 
 async function enforceDeliveryLimits(db:D1Database,id:string,now:number): Promise<void> {
@@ -171,6 +270,9 @@ export async function consumeEventDeliveries(batch:MessageBatch<unknown>,env:Env
     if (!delivery) {message.ack(); continue;}
     const sub=await env.DB.prepare('SELECT * FROM event_subscriptions WHERE id = ?').bind(delivery.subscription_id).first<Subscription>();
     let mayHaveStarted = false;
+    let managed = false;
+    let retryAfterMs = 0;
+    let retrySafe = false;
     try {
       if (!sub || sub.state !== 'active' || sub.expires_at <= Date.now()) {
         await finish(env.DB,id,lease,'cancelled','authorization'); message.ack(); continue;
@@ -183,6 +285,7 @@ export async function consumeEventDeliveries(batch:MessageBatch<unknown>,env:Env
         eventAuthorizationValid(env.DB,oauth,principal(sub),sub.connection_id),
       ]).finally(()=>clearTimeout(authorizationTimer));
       if (!authorized) {
+        if (sub.destination_id) await invalidateEventGrant(env.DB, sub.user_id, sub.grant_id);
         await finish(env.DB,id,lease,'cancelled','authorization'); message.ack(); continue;
       }
       const callbackHost = env.WEBHOOK_ROUTINE_HOST ?? null;
@@ -190,15 +293,35 @@ export async function consumeEventDeliveries(batch:MessageBatch<unknown>,env:Env
       let destinationVersion: number | null = null;
       let signatureDeadline = Infinity;
       if (sub.destination_id) {
-        const destination = await env.DB.prepare(`SELECT d.url, d.encrypted_key, d.version FROM event_subscriptions s ${destinationJoin}
+        const destination = await env.DB.prepare(`SELECT d.url, d.delivery_mode, d.version, d.bearer_enabled, d.retry_safe, d.encrypted_key,
+          d.signing_key_hash, d.encrypted_signing_key, d.previous_signing_key_hash, d.encrypted_previous_signing_key,
+          d.previous_signing_key_until FROM event_subscriptions s ${destinationJoin}
           WHERE s.id = ? AND s.destination_id = ? AND ${readyCallback}`)
-          .bind(sub.id, sub.destination_id, callbackHost, Date.now()).first<BearerDestination>();
+          .bind(sub.id, sub.destination_id, callbackHost, Date.now()).first<RoutineDestination>();
         if (!destination) {
           await finish(env.DB,id,lease,'cancelled','authorization'); message.ack(); continue;
         }
         destinationVersion = destination.version;
-        const key = await decryptToken(destination.encrypted_key, env.TOKEN_ENCRYPTION_KEY);
-        request = {kind:'bearer',url:destination.url,body:delivery.body,key};
+        managed = destination.delivery_mode === 'managed';
+        retrySafe = destination.retry_safe === 1;
+        const key = destination.encrypted_key ? await decryptToken(destination.encrypted_key, env.TOKEN_ENCRYPTION_KEY) : undefined;
+        if (!managed) {
+          if (!key) throw new CallbackSenderError('invalid_request');
+          request = {kind:'bearer',url:destination.url,body:delivery.body,key};
+        } else {
+          const usePrevious = destination.previous_signing_key_until !== null && destination.previous_signing_key_until > Date.now();
+          if (Boolean(key) !== Boolean(destination.bearer_enabled)
+              || Boolean(destination.signing_key_hash) !== Boolean(destination.encrypted_signing_key)
+              || (usePrevious && (!destination.previous_signing_key_hash || !destination.encrypted_previous_signing_key))) {
+            throw new CallbackSenderError('invalid_request');
+          }
+          const ciphertexts = [destination.encrypted_signing_key, usePrevious ? destination.encrypted_previous_signing_key : null]
+            .filter((value): value is string => value !== null);
+          const secrets = await Promise.all(ciphertexts.map(value => decryptToken(value, env.TOKEN_ENCRYPTION_KEY)));
+          if (usePrevious && destination.previous_signing_key_until !== null) signatureDeadline = destination.previous_signing_key_until;
+          const headers = secrets.length ? await eventWebhookHeaders(secrets, delivery.body, delivery.event_id, sub.id) : undefined;
+          request = {kind:'managed',url:destination.url,body:delivery.body,...(key ? {key} : {}),...(headers ? {headers} : {})};
+        }
       } else {
         if (!sub.encrypted_secret) {
           await finish(env.DB,id,lease,'cancelled','authorization'); message.ack(); continue;
@@ -227,7 +350,26 @@ export async function consumeEventDeliveries(batch:MessageBatch<unknown>,env:Env
       }
       if (Date.now()>=until) throw new CallbackSenderError('timeout');
       mayHaveStarted = !!sub.destination_id;
+      const dispatchedAt = Date.now();
       const response=await sendCallback(env,request,until);
+      if (managed && sub.destination_id && destinationVersion !== null) {
+        console.info(JSON.stringify({event:'managed_webhook_attempt',eventId:delivery.event_id,
+          claimedAt:now,dispatchedAt,respondedAt:Date.now(),status:response.status}));
+        if (response.status === 410) {
+          await stopGoneDestination(env.DB,id,lease,sub.destination_id,destinationVersion);
+          message.ack(); continue;
+        }
+        if (response.status >= 200 && response.status < 300) {
+          await finish(env.DB,id,lease,'accepted','http_2xx'); message.ack(); continue;
+        }
+        if (response.status !== 408 && response.status !== 429 && response.status < 500) {
+          await finish(env.DB,id,lease,'failed','http_'+response.status); message.ack(); continue;
+        }
+        if (response.status !== 429 && !retrySafe) throw new Error('Callback outcome unknown');
+        retryAfterMs = response.retryAfterMs ?? 0;
+        mayHaveStarted = false;
+        throw new Error('Callback returned a retryable status');
+      }
       if (sub.destination_id) {
         if (response.status === 200) { await finish(env.DB,id,lease,'accepted','http_2xx'); message.ack(); continue; }
         if (response.status === 429) {
@@ -247,7 +389,13 @@ export async function consumeEventDeliveries(batch:MessageBatch<unknown>,env:Env
       if (mayHaveStarted) {await finish(env.DB,id,lease,'failed','delivery_unknown');message.ack();continue;}
       if (Date.now()>=delivery.deadline_at || (sub && Date.now()>=sub.expires_at)) {await finish(env.DB,id,lease,'expired','deadline');message.ack();continue;}
       if (delivery.attempts>=MAX_ATTEMPTS) {await finish(env.DB,id,lease,'failed','attempt_limit');message.ack();continue;}
-      const next=Math.min(delivery.deadline_at,Date.now()+Math.min(60000*2**(delivery.attempts-1),900000));
+      const backoff = Math.min(60000 * 2 ** (delivery.attempts - 1), 900000);
+      const delay = managed ? Math.max(retryAfterMs, Math.floor(backoff * (0.8 + Math.random() * 0.2))) : backoff;
+      const deadline = Math.min(delivery.deadline_at, sub?.expires_at ?? Infinity);
+      if (managed && Date.now() + delay >= deadline) {
+        await finish(env.DB,id,lease,'expired','deadline'); message.ack(); continue;
+      }
+      const next = Math.min(delivery.deadline_at, Date.now() + delay);
       const deferred=await env.DB.prepare("UPDATE event_deliveries SET state = 'pending', next_attempt_at = ?, published_at = NULL, lease_token = NULL, lease_until = NULL, result_code = 'unavailable' WHERE id = ? AND state = 'delivering' AND lease_token = ? AND lease_until > ?")
         .bind(next,id,lease,Date.now()).run();
       if (deferred.meta.changes) {console.log(JSON.stringify({event:'mcp_events_delivery',state:'retry',count:1}));message.retry({delaySeconds:Math.max(1,Math.ceil((next-Date.now())/1000))});}

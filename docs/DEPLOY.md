@@ -395,3 +395,11 @@ O fallback fica desativado enquanto `WEBHOOK_ROUTINE_HOST` estiver ausente. Conf
 Publique primeiro a revisão do provedor que registra `POST /message/actions`. Confirme a migration de histórico e a versão do contrato em um ambiente de teste. Execute a [aceitação conectada](../DEVELOPMENT.md#aceitação-de-atualização-de-mensagens) com as duas revisões da release.
 
 Em contas pareadas de teste, confira recibos em um grupo com dois autores, privacidade de leitura, mensagem de voz reproduzida e mudanças de etiqueta em um dispositivo vinculado. Compare os resultados com a [matriz de ações](plans/UPDATE-MESSAGE.md#action-inventory-acceptance-gate) antes de publicar o Worker. Depois de publicar, confirme a ferramenta no catálogo MCP e a exigência de `mcp:write`.
+
+## Entrega de webhooks gerenciados
+
+Aplique `0016_managed_webhook_credentials.sql` antes de colocar a nova revisão do Worker em tráfego. Prepare e confira o digest do sender que aceita callbacks gerenciados com credenciais independentes. O [plano de corte](plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md#cutover-and-rollback) lista as verificações do inventário, da versão do provedor e do canário.
+
+Durante o canário, configure `WEBHOOK_MANAGED_CANARY_GRANT_ID` para o grant autorizado a usar o novo contrato. Renove a assinatura de teste com a URL, conversa e credencial esperadas pelo destino. Os demais cadastros legados conservam seu modo. Depois de verificados os casos do grupo e a execução na rotina real, remova a restrição do canário e converta os demais destinos por renovação. Atualize a descrição publicada do serviço e recarregue o catálogo no cliente para conferir os argumentos opcionais.
+
+O campo operacional `retry_safe` começa desativado. Habilite-o para um destino somente após comprovar que o receptor deduplica antes de executar efeitos. Valide com uma repetição do mesmo `eventId` no modo de credenciais escolhido para o destino. Após encerramento, uma nova ativação volta ao padrão conservador.

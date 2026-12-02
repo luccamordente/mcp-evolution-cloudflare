@@ -66,7 +66,12 @@ If data.partial is true, preserve the available results and inspect
 data.errors entries, each with part and error, for the failed parts.
 Repeat only the necessary step when recovery permits it. Do not automatically
 repeat processing or resend an unconfirmed message.`;
-export const MCP_SERVER_INSTRUCTIONS = MCP_COMMON_INSTRUCTIONS;
+export const MCP_SERVER_INSTRUCTIONS = `${MCP_COMMON_INSTRUCTIONS}
+
+When manage_webhook_subscription is available, it can deliver incoming and sent
+messages for one conversation. Use the receiver's signingKey and senderKey if
+it expects those credentials. Omit a key to keep or generate it. Use null to
+disable that credential. Keep credentials out of chat and tool results.`;
 export const MCP_SERVER_NAME = 'whatsapp-mcp';
 export const TOOL_DESCRIPTIONS = {
   search_connections: `Find your WaPilot connections and their identifiers. Filter by connection
@@ -365,7 +370,10 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
   const ensured = await ensureUser(env.DB, user);
   const canWrite = (ctx: unknown) => trustedLocalScopes === undefined ? hasWriteScope(ctx) : trustedLocalScopes.includes(WRITE_SCOPE);
   const server = new McpServer(
-    { name: MCP_SERVER_NAME, version: '0.1.0' },
+    { name: MCP_SERVER_NAME, version: '0.1.0',
+      description: trustedLocalScopes === undefined
+        ? 'WaPilot connects WhatsApp conversations to MCP tools and managed webhooks. Managed callbacks support Standard Webhooks signing and bearer authentication.'
+        : 'WaPilot tools for local development.' },
     { instructions: trustedLocalScopes === undefined ? MCP_SERVER_INSTRUCTIONS : MCP_COMMON_INSTRUCTIONS }
   );
 

@@ -6,6 +6,7 @@ import { ensureUser, resolveConnection, sha256 } from './db';
 import { encryptToken } from './crypto';
 import { sendCallback, CallbackSenderError } from './callback-sender';
 import { z } from 'zod';
+import { eventWebhookHeaders, webhookSigningKeySchema } from './webhook-signing';
 import { cancelEventSubscriptionStatements, eventSubscriptionStopped, findEventGrants, matchesEventGrant } from './event-subscriptions';
 
 const eventDefinition = {
@@ -58,16 +59,20 @@ export class EventAuthorizationUnavailable extends Error {
 }
 
 /** Public Provider API only; a provider outage is distinct from known revocation. */
-export async function eventGrantValid(oauth: EventGrantReader, principal: EventPrincipal, now = Date.now()): Promise<boolean> {
+async function findValidEventGrant(oauth: EventGrantReader, principal: EventPrincipal, now: number) {
   try {
     const grant = (await findEventGrants(oauth, principal.providerUserId, [principal.grantId])).get(principal.grantId);
-    return !!grant && matchesEventGrant(grant, principal, now);
+    return grant && matchesEventGrant(grant, principal, now) ? grant : null;
   } catch { throw new EventAuthorizationUnavailable(); }
 }
 
-export async function eventAuthorizationValid(db: D1Database, oauth: EventGrantReader, principal: EventPrincipal, connectionId: string): Promise<boolean> {
+export async function eventAuthorizedGrant(db: D1Database, oauth: EventGrantReader, principal: EventPrincipal, connectionId: string) {
   const owner = await db.prepare("SELECT 1 AS present FROM users u JOIN whatsapp_connections c ON c.user_id = u.id WHERE u.id = ? AND u.status = 'active' AND c.id = ? AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = u.id AND r.grant_id = ? AND r.expires_at > ?)").bind(principal.userId, connectionId, principal.grantId, Date.now()).first();
-  return !!owner && await eventGrantValid(oauth, principal);
+  return owner ? findValidEventGrant(oauth, principal, Date.now()) : null;
+}
+
+export async function eventAuthorizationValid(db: D1Database, oauth: EventGrantReader, principal: EventPrincipal, connectionId: string): Promise<boolean> {
+  return (await eventAuthorizedGrant(db, oauth, principal, connectionId)) !== null;
 }
 
 /** Local revoke fails closed before contacting the Provider, including concurrent first registrations. */
@@ -85,9 +90,12 @@ export async function cleanupEventSubscriptions(db: D1Database, now = Date.now()
     db.prepare('UPDATE event_subscriptions SET encrypted_previous_secret = NULL, previous_secret_until = NULL WHERE previous_secret_until <= ?').bind(now),
     db.prepare("UPDATE event_subscriptions SET encrypted_secret = NULL, secret_hash = NULL, encrypted_previous_secret = NULL, previous_secret_until = NULL, verified_until = 0 WHERE expires_at <= ? OR state IN ('cancelled','revoked')").bind(now),
     db.prepare('DELETE FROM event_subscriptions WHERE expires_at <= ?').bind(now-86400000),
-    db.prepare('UPDATE webhook_destinations SET encrypted_key = NULL, version = version + 1 WHERE encrypted_key IS NOT NULL AND grant_expires_at <= ?').bind(now),
-    db.prepare(`UPDATE webhook_destinations SET encrypted_key = NULL, version = version + 1
-      WHERE id GLOB 'mcp_*' AND encrypted_key IS NOT NULL AND NOT EXISTS (
+    db.prepare(`UPDATE webhook_destinations SET previous_signing_key_hash = NULL,
+      encrypted_previous_signing_key = NULL, previous_signing_key_until = NULL
+      WHERE previous_signing_key_until <= ?`).bind(now),
+    db.prepare("UPDATE webhook_destinations SET delivery_enabled = 0, version = version + 1 WHERE delivery_enabled = 1 AND grant_expires_at <= ?").bind(now),
+    db.prepare(`UPDATE webhook_destinations SET delivery_enabled = 0, version = version + 1
+      WHERE id GLOB 'mcp_*' AND delivery_enabled = 1 AND NOT EXISTS (
         SELECT 1 FROM event_subscriptions s WHERE s.destination_id = webhook_destinations.id AND s.state = 'active' AND s.expires_at > ?)`).bind(now),
     db.prepare(`DELETE FROM webhook_destinations WHERE id GLOB 'mcp_*' AND NOT EXISTS (
       SELECT 1 FROM event_subscriptions s WHERE s.destination_id = webhook_destinations.id)`),
@@ -104,29 +112,12 @@ const callbackSchema = z.string().max(2048).transform((value, ctx) => {
   ctx.addIssue({code:'custom',message:'WaPilot requires an HTTPS callback URL without credentials or fragment.'});
   return z.NEVER;
 });
-function secretBytes(secret: string): Uint8Array {
-  if (!/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(secret)) throw new Error('Invalid signing secret');
-  const bytes = Uint8Array.from(atob(secret.slice(6)), c=>c.charCodeAt(0));
-  if (bytes.length < 24 || bytes.length > 64 || btoa(String.fromCharCode(...bytes)) !== secret.slice(6)) throw new Error('Invalid signing secret');
-  return bytes;
-}
-const secretSchema = z.string().max(100).refine(value => { try { secretBytes(value); return true; } catch { return false; } }, 'WaPilot requires a whsec_ base64 signing key of 24–64 bytes.');
 const eventInput = {name:z.literal('message.received'),arguments:argumentsSchema.default({})};
 const deliveryInput = {mode:z.literal('webhook'),url:callbackSchema};
-const subscribeSchema = z.object({...eventInput,delivery:z.object({...deliveryInput,secret:secretSchema}).strict(),ttlMs:z.number().int().positive().nullable().optional(),cursor:z.null().optional()});
+const subscribeSchema = z.object({...eventInput,delivery:z.object({...deliveryInput,secret:webhookSigningKeySchema}).strict(),ttlMs:z.number().int().positive().nullable().optional(),cursor:z.null().optional()});
 const unsubscribeSchema = z.object({...eventInput,delivery:z.object(deliveryInput).strict()});
 type SubscriptionRow = {id:string; connection_id:string; state:string; version:number; expires_at:number; secret_hash:string|null; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null};
 
-/** Sign exactly the bytes sent, including both keys only during the finite rotation window. */
-export async function eventWebhookHeaders(secrets: readonly string[], body: string, webhookId: string, subscriptionId: string, now = Date.now()): Promise<Record<string,string>> {
-  const timestamp = String(Math.floor(now/1000));
-  const signatures = await Promise.all(secrets.map(async secret => {
-    const key = await crypto.subtle.importKey('raw', secretBytes(secret) as BufferSource, {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
-    const signed = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${webhookId}.${timestamp}.${body}`)));
-    return 'v1,'+btoa(String.fromCharCode(...signed));
-  }));
-  return {'content-type':'application/json','webhook-id':webhookId,'webhook-timestamp':timestamp,'webhook-signature':signatures.join(' '),'X-MCP-Subscription-Id':subscriptionId};
-}
 function callbackError(reason: string): ProtocolError { return new ProtocolError(-32015, 'WaPilot could not verify the callback.', {reason}); }
 
 export async function resolveEventPrincipal(env: Env, user: AuthenticatedUser, auth: OAuthResourceAuth, oauth: Pick<OAuthHelpers, 'unwrapToken'>): Promise<EventPrincipal> {

@@ -8,6 +8,7 @@ export interface Env {
   EVENT_DELIVERIES?: Queue<string>;
   CALLBACK_SENDER?: DurableObjectNamespace<CallbackSender>;
   WEBHOOK_ROUTINE_HOST?: string;
+  WEBHOOK_MANAGED_CANARY_GRANT_ID?: string;
   WEBHOOK_NATIVE_CLIENT_IDS?: string;
   OAUTH_KV?: KVNamespace;
   AI?: Pick<Ai, 'run' | 'toMarkdown'>;

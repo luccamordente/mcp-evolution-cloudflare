@@ -1,13 +1,15 @@
 import type { Env } from '../types';
 
 export type CallbackRequest =
-  | { url: string; body: string; headers: Record<string, string> }
-  | { kind: 'bearer'; url: string; body: string; key: string };
+  | { kind?: never; url: string; body: string; headers: Record<string, string> }
+  | { kind: 'bearer'; url: string; body: string; key: string }
+  | { kind: 'managed'; url: string; body: string; headers?: Record<string, string>; key?: string };
 
 export interface CallbackResponse {
   status: number;
   body: string;
   bodyTruncated?: boolean;
+  retryAfterMs?: number;
 }
 
 export class CallbackSenderError extends Error {
@@ -54,7 +56,10 @@ export async function sendCallback(env: Pick<Env, 'CALLBACK_SENDER'>, input: Cal
     }
     if (!Number.isInteger(data?.status) || data.status < 100 || data.status > 599 || typeof data.body !== 'string'
       || data.body.length > 16 * 1024 || (data.bodyTruncated !== undefined && typeof data.bodyTruncated !== 'boolean')) throw new CallbackSenderError();
-    return { status: data.status, body: data.body, ...(data.bodyTruncated ? { bodyTruncated: true } : {}) };
+    const retryAfterMs = input.kind === 'managed' && Number.isSafeInteger(data.retryAfterMs)
+      && data.retryAfterMs >= 0 && data.retryAfterMs <= 24 * 60 * 60 * 1000 ? data.retryAfterMs : undefined;
+    return { status: data.status, body: data.body, ...(data.bodyTruncated ? { bodyTruncated: true } : {}),
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
   } catch (error) {
     if (error instanceof CallbackSenderError) throw error;
     throw new CallbackSenderError(deadline.aborted ? 'timeout' : 'unavailable');

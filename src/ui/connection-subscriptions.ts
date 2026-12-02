@@ -141,6 +141,7 @@ export const subscriptionScript = `
     deadline:'Prazo da entrega esgotado', attempt_limit:'Limite de tentativas atingido', unavailable:'Destino indisponível',
     lease_expired:'Tentativa interrompida', authorization:'Sem autorização vigente', cancelled:'Assinatura encerrada',
     expired_or_invalid:'Prazo esgotado ou assinatura inativa', sender_invalid_request:'Entrega inválida',
+    payload_too_large:'A mensagem excede o limite da entrega.',
     sender_destination_blocked:'Destino bloqueado', delivery_unknown:'O destino pode ter recebido o aviso.',
   };
   const subscriptionPath = (connectionId, id) => '/api/connections/' + encodeURIComponent(connectionId) + '/subscriptions' + (id ? '/' + encodeURIComponent(id) : '');
@@ -171,9 +172,9 @@ export const subscriptionScript = `
   function subscriptionRow(item, today) {
     const label = statusLabel(item);
     const tone = item.state === 'active' ? (item.authorization === 'valid' ? ' is-active' : ' is-warning') : '';
-    const trigger = item.eventName === 'message.received' ? 'Nova mensagem recebida' : item.eventName;
-    const scope = item.conversationId ? 'Uma conversa específica' : 'Todas as conversas';
     const webhook = item.deliveryKind === 'webhook';
+    const trigger = webhook ? 'Nova mensagem' : item.eventName === 'message.received' ? 'Nova mensagem recebida' : item.eventName;
+    const scope = item.conversationId ? 'Uma conversa específica' : 'Todas as conversas';
     const destination = webhook ? webhookDestinationLabel(item.destination) : item.callbackUrl;
     return '<details class="subscription-details" data-subscription="' + escapeHtml(item.id) + '">'
       + '<summary><span class="subscription-identity"><span><span class="subscription-name">' + escapeHtml(item.appName)

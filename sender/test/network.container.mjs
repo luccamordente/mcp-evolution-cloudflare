@@ -126,6 +126,43 @@ test('returns the bearer receiver redirect without forwarding its key to the red
   assert.equal((await observed()).callbacks.length, before + 1);
 });
 
+test('sends managed HTTPS callbacks with independent signing and bearer headers', async () => {
+  const body = '{ "text": "Olá 👩🏽‍💻" }\n';
+  const url = 'https://callback.test/automations/webhook/routine_2';
+  const key = 'synthetic-receiver-key';
+  for (const credentials of [{ headers, key }, { headers }, { key }, {}]) {
+    assert.deepEqual(await sendRequest({ kind: 'managed', url, body, ...credentials }), {
+      status: 200, body: { status: 202, body: '' },
+    });
+    const request = (await observed()).callbacks.at(-1);
+    assert.equal(request.bodyBase64, Buffer.from(body).toString('base64'));
+    assert.equal(request.headers['content-type'], 'application/json');
+    for (const name of ['webhook-id', 'webhook-timestamp', 'webhook-signature']) {
+      assert.equal(request.headers[name], credentials.headers?.[name]);
+    }
+    assert.equal(request.headers.authorization, credentials.key ? `Bearer ${key}` : undefined);
+    assert.equal(request.headers['x-wapilot-deadline'], undefined);
+  }
+});
+
+test('relays a bounded numeric retry delay for managed callbacks without relaying response bodies', async () => {
+  const sendManaged = name => sendRequest({
+    kind: 'managed', url: `https://callback.test/automations/webhook/${name}`, body: '{}',
+  });
+  assert.deepEqual(await sendManaged('retry_seconds'), {
+    status: 200, body: { status: 429, body: '', retryAfterMs: 3000 },
+  });
+  const dated = await sendManaged('retry_date');
+  assert.equal(dated.status, 200);
+  assert.equal(dated.body.status, 503);
+  assert.equal(dated.body.body, '');
+  assert.ok(dated.body.retryAfterMs >= 115_000 && dated.body.retryAfterMs <= 120_000);
+  assert.deepEqual(await sendManaged('retry_invalid'), { status: 200, body: { status: 429, body: '' } });
+  assert.deepEqual(await sendManaged('retry_long'), {
+    status: 200, body: { status: 429, body: '', retryAfterMs: 86_400_000 },
+  });
+});
+
 test('rejects private and mixed DNS answers without accessing a receiver', async () => {
   const before = (await observed()).callbacks.length;
   for (const host of ['private.test', 'mixed.test', 'ipv6.test']) {

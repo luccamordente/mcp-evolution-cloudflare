@@ -7,8 +7,12 @@ import { BlockList, isIP } from 'node:net';
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024;
+const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const TIMEOUT_MS = 10_000;
 const routineHost = process.env.WEBHOOK_ROUTINE_HOST;
+const signingHeaders = ['webhook-id', 'webhook-timestamp', 'webhook-signature'];
+const allowedSigningHeaders = [...signingHeaders, 'x-mcp-subscription-id', 'content-type'];
+const bearerPattern = /^[A-Za-z0-9._~+/-]{1,1024}={0,2}$/;
 // shortcut: special ranges follow the IANA registry reviewed on 2026-11-07; revisit when egress policy changes.
 const blocked = new BlockList();
 for (const [address, prefix] of [
@@ -33,6 +37,21 @@ function isPublicAddress(address) {
     : family === 6 && globalIPv6.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
 }
 
+function validateSigningHeaders(input, requiredHeaders) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SenderError(400, 'invalid_request');
+  const headers = {};
+  for (const [name, value] of Object.entries(input)) {
+    const normalized = name.toLowerCase();
+    if (!allowedSigningHeaders.includes(normalized) || Object.hasOwn(headers, normalized)
+      || typeof value !== 'string' || !value || Buffer.byteLength(value) > 4096
+      || (normalized === 'content-type' && value !== 'application/json')) throw new SenderError(400, 'invalid_request');
+    try { validateHeaderValue(normalized, value); } catch { throw new SenderError(400, 'invalid_request'); }
+    headers[normalized] = value;
+  }
+  if (requiredHeaders.some(name => !headers[name])) throw new SenderError(400, 'invalid_request');
+  return headers;
+}
+
 function validateInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || typeof input.url !== 'string' || Buffer.byteLength(input.url) > 2048
@@ -44,35 +63,33 @@ function validateInput(input) {
   if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new SenderError(400, 'invalid_request');
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const body = Buffer.from(input.body);
-  if (input.kind === 'bearer') {
-    if (Object.keys(input).some((key) => !['kind', 'url', 'body', 'key'].includes(key))
-      || typeof input.key !== 'string' || !/^[A-Za-z0-9._~+/-]{1,1024}={0,2}$/.test(input.key)) throw new SenderError(400, 'invalid_request');
+  if (input.kind === 'bearer' || input.kind === 'managed') {
+    const managed = input.kind === 'managed';
+    const allowedFields = managed ? ['kind', 'url', 'body', 'key', 'headers'] : ['kind', 'url', 'body', 'key'];
+    if (Object.keys(input).some(key => !allowedFields.includes(key))
+      || ((!managed || input.key !== undefined) && (typeof input.key !== 'string' || !bearerPattern.test(input.key)))) {
+      throw new SenderError(400, 'invalid_request');
+    }
+    const headers = input.headers === undefined ? {} : validateSigningHeaders(input.headers, signingHeaders);
     if (hostname !== routineHost || url.port || /[?#]/.test(input.url) || isIP(hostname)
       || !/^\/automations\/webhook\/[A-Za-z0-9_-]{1,200}$/.test(url.pathname)) {
       throw new SenderError(400, 'destination_blocked');
     }
-    return { url, hostname, body, headers: { authorization: `Bearer ${input.key}` }, statusOnly: true };
+    if (input.key !== undefined) headers.authorization = `Bearer ${input.key}`;
+    return { url, hostname, body, headers, responseMode: managed ? 'managed' : 'status' };
   }
-  if (Object.keys(input).some((key) => !['url', 'body', 'headers'].includes(key))
-    || !input.headers || typeof input.headers !== 'object' || Array.isArray(input.headers)) {
-    throw new SenderError(400, 'invalid_request');
-  }
-  const requiredHeaders = ['webhook-id', 'webhook-timestamp', 'webhook-signature', 'x-mcp-subscription-id'];
-  const allowedHeaders = [...requiredHeaders, 'content-type'];
-  const headers = {};
-  for (const [name, value] of Object.entries(input.headers)) {
-    const normalized = name.toLowerCase();
-    if (!allowedHeaders.includes(normalized) || Object.hasOwn(headers, normalized)) throw new SenderError(400, 'invalid_request');
-    headers[normalized] = value;
-  }
-  if (requiredHeaders.some((name) => !headers[name])
-    || Object.entries(headers).some(([name, value]) => {
-      if (typeof value !== 'string' || !value || Buffer.byteLength(value) > 4096) return true;
-      try { validateHeaderValue(name, value); } catch { return true; }
-      return name === 'content-type' && value !== 'application/json';
-    })) throw new SenderError(400, 'invalid_request');
+  if (Object.keys(input).some(key => !['url', 'body', 'headers'].includes(key))) throw new SenderError(400, 'invalid_request');
+  const headers = validateSigningHeaders(input.headers, [...signingHeaders, 'x-mcp-subscription-id']);
   if (isIP(hostname) && !isPublicAddress(hostname)) throw new SenderError(400, 'destination_blocked');
-  return { url, hostname, body, headers, statusOnly: false };
+  return { url, hostname, body, headers, responseMode: 'body' };
+}
+
+function retryAfterDelay(value) {
+  if (typeof value !== 'string') return undefined;
+  if (/^\d+$/.test(value)) return Math.min(Number(value) * 1000, MAX_RETRY_AFTER_MS);
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.toUTCString() !== value) return undefined;
+  return Math.min(Math.max(0, date.getTime() - Date.now()), MAX_RETRY_AFTER_MS);
 }
 
 function readInput(request, signal) {
@@ -110,7 +127,7 @@ function readInput(request, signal) {
   });
 }
 
-function postCallback({ url, hostname, body, headers, statusOnly }, signal, deadline) {
+function postCallback({ url, hostname, body, headers, responseMode }, signal, deadline) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     let approvedAddress = isIP(hostname) ? hostname : undefined;
@@ -132,8 +149,9 @@ function postCallback({ url, hostname, body, headers, statusOnly }, signal, dead
       },
     }, (incoming) => {
       incoming.on('error', reject);
-      if (statusOnly) {
-        resolve({ status: incoming.statusCode, body: '' });
+      if (responseMode !== 'body') {
+        const retryAfterMs = responseMode === 'managed' ? retryAfterDelay(incoming.headers['retry-after']) : undefined;
+        resolve({ status: incoming.statusCode, body: '', ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
         incoming.destroy();
         return;
       }

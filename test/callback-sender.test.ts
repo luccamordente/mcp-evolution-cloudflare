@@ -5,7 +5,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 let runtime: Miniflare;
 afterEach(async () => { await runtime?.dispose(); });
 
-async function worker(className?: string, reply: unknown = {}, status = 200, aborted = false) {
+async function worker(className?: string, reply: unknown = {}, status = 200, aborted = false, managed = false) {
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), contents: `
       import { sendCallback } from './src/lib/callback-sender';
@@ -25,7 +25,8 @@ async function worker(className?: string, reply: unknown = {}, status = 200, abo
     ...(className ? { durableObjects: { CALLBACK_SENDER: { className, useSQLite: true } } } : {}),
   }));
   return runtime.dispatchFetch('https://local/send', {
-    method: 'POST', body: JSON.stringify({ url: 'https://callback.test/private-path', body: 'private-text', headers: {} }),
+    method: 'POST', body: JSON.stringify({ ...(managed ? { kind: 'managed' } : { headers: {} }),
+      url: 'https://callback.test/private-path', body: 'private-text' }),
   });
 }
 
@@ -39,6 +40,18 @@ it('preserves the actual callback status and truncation flag without mistaking s
   const response = await worker('Reply', { status: 410, body: 'gone', bodyTruncated: true, ignored: 'not part of the contract' });
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ status: 410, body: 'gone', bodyTruncated: true });
+});
+
+it('returns only the parsed retry delay for a managed callback', async () => {
+  const response = await worker('Reply', { status: 429, body: '', retryAfterMs: 5000, retryAfter: 'private upstream header' }, 200, false, true);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: 429, body: '', retryAfterMs: 5000 });
+});
+
+it.each(['5000', -1, 0.5, 86_400_001])('omits an invalid retry delay %s without losing the callback status', async retryAfterMs => {
+  const response = await worker('Reply', { status: 429, body: '', retryAfterMs }, 200, false, true);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: 429, body: '' });
 });
 
 it.each([

@@ -24,6 +24,8 @@ Somente essas propriedades e cabeçalhos do envelope são aceitos. Os quatro cab
 
 Para rotinas que usam bearer, o Worker envia `{ "kind": "bearer", "url": "https://receiver.example.com/automations/webhook/example", "body": "{}", "key": "example" }`. O sender constrói `Authorization: Bearer <key>` com a chave do destino e exige correspondência exata com `WEBHOOK_ROUTINE_HOST`, HTTPS na porta padrão e um único identificador no caminho `/automations/webhook/`. A URL aceita somente o caminho da rotina, sem query ou fragmento. Quando `WEBHOOK_ROUTINE_HOST` está ausente, chamadas bearer são bloqueadas. O resultado bearer contém o status HTTP e `body: ""`.
 
+O envelope `kind: "managed"` usa as mesmas restrições de destino. Os campos opcionais `key` e `headers` controlam, respectivamente, o bearer e a assinatura. Quando `headers` está presente, os três cabeçalhos Standard Webhooks são obrigatórios. `X-MCP-Subscription-Id` e `Content-Type` são opcionais. O resultado gerenciado contém o status do callback, `body: ""` e `retryAfterMs` quando o callback devolve `Retry-After` em segundos ou como data HTTP no formato IMF-fixdate. O atraso retornado fica entre zero e 24 horas. O Worker aplica o prazo de entrega.
+
 O prazo interno é obrigatório, inteiro positivo e seguro, validado somente após autenticação. Um prazo vencido retorna `504` sem acessar o callback; valor ausente ou inválido retorna `400`. O Node aplica o menor prazo entre esse valor absoluto e seus dez segundos locais, incluindo leitura do envelope, DNS e TLS. Respostas DNS tardias não iniciam conexão; a escrita HTTPS só começa após `secureConnect`, certificado verificado e nova conferência do prazo. Isso independe de cancelamento do chamador. O sender recebe apenas um limite de transporte, sem conhecer assinatura, lease ou eventos.
 
 Uma operação HTTP concluída retorna `200 {"status":202,"body":"..."}`. `status` é o status real do callback, inclusive `3xx`, `410` e `413`; `200` do sender não significa aceite do callback. Respostas acima do limite incluem `bodyTruncated:true`, mantendo somente o prefixo limitado. O verificador de desafios deve rejeitar respostas truncadas. Aceite do callback `2xx` comprova somente recebimento HTTP.
@@ -33,7 +35,7 @@ Erros retornam somente `{"error":"<código>"}`:
 | HTTP | Código | Significado |
 | --- | --- | --- |
 | 400 | `invalid_request` | Contrato, URL, tamanho do corpo ou cabeçalhos inválidos. |
-| 400 | `destination_blocked` | Destino bearer fora do escopo permitido ou endereço IP não público. |
+| 400 | `destination_blocked` | Destino de rotina fora do escopo permitido ou endereço IP não público. |
 | 401 | `unauthorized` | Autenticação interna ausente ou inválida. |
 | 404 | `not_found` | Método ou caminho não suportado. |
 | 413 | `request_too_large` | Envelope interno acima de 2 MiB. |

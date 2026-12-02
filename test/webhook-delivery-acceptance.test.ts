@@ -67,9 +67,12 @@ it('delivers only the selected chat after the original expiry, matches a verifie
     expect(jobs).toEqual([expect.any(String)]);
     expect(await emit('match', `${conversationId}@s.whatsapp.net`)).toEqual([]);
     await fixture.queue(jobs);
-    expect(requests.slice(initialRequests)).toEqual([{ kind: 'bearer', url, key, body: expect.any(String) }]);
+    expect(requests.slice(initialRequests)).toEqual([{
+      kind: 'managed', url, key, body: expect.any(String),
+      headers: expect.objectContaining({ 'webhook-signature': expect.stringMatching(/^v1,/) }),
+    }]);
     expect(JSON.parse(String(requests[initialRequests].body))).toMatchObject({
-      name: 'message.received', data: { messageId: 'match', preview: 'Preview match' },
+      name: 'message.received', data: { messageId: 'match', direction: 'inbound', text: 'Preview match' },
     });
     expect(await delivery(jobs[0])).toMatchObject({ state: 'accepted', body: null });
     const stopped = await emit('pending-before-stop', conversationId);

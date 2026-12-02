@@ -60,6 +60,14 @@ const receiver = createHttpsServer({
   });
   if (request.url === '/redirect' || request.url === '/automations/webhook/redirect') {
     response.writeHead(302, { location: 'https://127.0.0.1/redirect-target' }).end('redirect');
+  } else if (request.url === '/automations/webhook/retry_seconds') {
+    response.writeHead(429, { 'retry-after': '3' }).end('fixture response must not be relayed');
+  } else if (request.url === '/automations/webhook/retry_date') {
+    response.writeHead(503, { 'retry-after': new Date(Date.now() + 120_000).toUTCString() }).end('retry later');
+  } else if (request.url === '/automations/webhook/retry_invalid') {
+    response.writeHead(429, { 'retry-after': 'Invalid Date' }).end('retry later');
+  } else if (request.url === '/automations/webhook/retry_long') {
+    response.writeHead(429, { 'retry-after': '99999999' }).end('retry later');
   } else if (request.url === '/large-response') {
     response.writeHead(200).end('x'.repeat(16 * 1024 + 1));
   } else if (request.url === '/slow') {

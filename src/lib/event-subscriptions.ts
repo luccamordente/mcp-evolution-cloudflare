@@ -182,7 +182,7 @@ export async function listEventSubscriptionDeliveries(db: D1Database, scope: Sco
     deliveries: deliveries.map(({ id: _, ...row }) => ({
       ...row,
       receivedAt: new Date(row.receivedAt).toISOString(),
-      result: row.result && /^(http_[1-5]\d{2}|http_2xx|deadline|attempt_limit|authorization|cancelled|unavailable|lease_expired|expired_or_invalid|sender_destination_blocked|sender_invalid_request|delivery_unknown)$/.test(row.result) ? row.result : null,
+      result: row.result && /^(http_[1-5]\d{2}|http_2xx|deadline|attempt_limit|authorization|cancelled|unavailable|lease_expired|expired_or_invalid|sender_destination_blocked|sender_invalid_request|delivery_unknown|payload_too_large)$/.test(row.result) ? row.result : null,
     })),
     nextCursor: last && results.length > pageSize ? last.receivedAt + ':' + last.id : undefined,
   };

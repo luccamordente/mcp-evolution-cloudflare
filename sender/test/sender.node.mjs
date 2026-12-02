@@ -111,6 +111,32 @@ test('restricts bearer callbacks to the configured HTTPS origin and constructs i
   }
 });
 
+test('keeps the routine destination restriction for every managed credential mode', async () => {
+  for (const credentials of [{}, { key: 'test-receiver-key' }, { headers }, { headers, key: 'test-receiver-key' }]) {
+    const response = await send({
+      kind: 'managed', url: 'https://other.test/automations/webhook/routine', headers: undefined, ...credentials,
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'destination_blocked' });
+  }
+});
+
+test('rejects partial signing headers and unsolicited credentials for managed callbacks', async () => {
+  const url = 'https://callback.test/automations/webhook/routine';
+  for (const input of [
+    { headers: { 'webhook-id': 'evt_test' } },
+    { headers: { ...headers, authorization: 'Bearer hidden-key' } },
+    { headers: { ...headers, 'Webhook-Id': 'duplicate' } },
+    { headers: null },
+    { headers: undefined, key: null },
+    { headers: undefined, key: 'key\r\nInjected: header' },
+  ]) {
+    const response = await send({ kind: 'managed', url, ...input });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_request' });
+  }
+});
+
 test('accepts only JSON requests and bounds the complete internal envelope', async () => {
   const notJson = await fetch(`${origin}/send`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },

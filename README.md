@@ -13,7 +13,7 @@ O protocolo publicado é **MCP 2026-07-28**, com transporte Streamable HTTP stat
 - Login incorporado Clerk em pt-BR para navegador, por convite e ativação administrativa. D1 mantém identidade, estado de acesso e propriedade das conexões; o OAuth do MCP continua independente. O corte externo depende dos [gates operacionais](docs/CLERK-OPERATIONS.md).
 - Tokens das instâncias protegidos por AES-GCM e resolvidos apenas por UUID interno do usuário nas ferramentas de conexão; `search_connections` lista somente o cadastro do usuário.
 - Ferramentas de status, contatos, grupos, mensagens retidas e leitura integral. Uma única ferramenta `send_message` cobre as variantes de envio, respostas citadas, encaminhamento e Status; veja [o contrato e a matriz de suporte](docs/SEND-MESSAGE.md).
-- Webhook por conexão com segredo opaco e seleção de mensagens live para MCP Events no HTTP. D1 guarda somente prévias pendentes por até uma hora e metadados operacionais com prazo; não mantém arquivo geral nem cache de envios.
+- Webhook por conexão com segredo opaco e seleção de mensagens live para MCP Events no HTTP. D1 guarda conteúdo pendente por até uma hora e metadados operacionais com prazo. Assinaturas gerenciadas entregam mensagens recebidas e enviadas, com suporte a assinaturas Standard Webhooks e autenticação bearer. O histórico integral vem do provedor.
 - Testes HTTP com Worker real em workerd, D1/KV locais e Clerk/serviços externos simulados, aceitação conectada com os handlers Go e dry-run do Wrangler.
 
 ## Limite do Evolution Go

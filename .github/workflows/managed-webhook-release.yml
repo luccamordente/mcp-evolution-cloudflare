@@ -1,0 +1,31 @@
+name: Managed webhook release checks
+
+on:
+  push:
+    branches: [release/managed-webhook-verification]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Verify the Worker and sender together
+        run: npm run test:sender-container
+      - name: Verify the sender network and TLS
+        run: npm --prefix sender run test:container
+      - name: Build the Worker and sender image without deploying
+        run: npx wrangler deploy --dry-run

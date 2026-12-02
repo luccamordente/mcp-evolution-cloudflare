@@ -95,6 +95,7 @@ it('serves the shared tools and resources with a persistent default connection o
   expect(first.client.getServerCapabilities()).not.toHaveProperty('events');
   const { tools } = await first.client.listTools();
   expect(tools.map((tool) => tool.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message', 'submit_feedback']);
+  expect(tools.find(tool => tool.name === 'send_message')?.description).toContain('data:<mime>;base64,<bytes>');
   expect(tools.find(tool => tool.name === 'submit_feedback')?.description).toContain('local WaPilot development database');
   const feedback = { name: 'submit_feedback', arguments: { category: 'general', message: 'Local feedback fixture', idempotencyKey: 'fc7cf6fd-4c45-4e7b-8970-38ecfa1b311e' } };
   const requestsBeforeFeedback = requests.length;
@@ -125,11 +126,11 @@ it('serves the shared tools and resources with a persistent default connection o
   const sent = await first.client.callTool({ name: 'send_message', arguments: sendArguments({ message: { kind: 'text', to: '5511999999999', text: 'Local fixture send' } }) });
   expect(sent.isError).not.toBe(true);
   expect(sent.structuredContent).toMatchObject({ data: { messageId: 'local-send-1' } });
-  const mediaArgs = { message: { kind: 'document', to: '5511999999999', mimeType: 'application/pdf', source: { kind: 'base64', dataBase64: Buffer.alloc(8 * 1024 * 1024).toString('base64') } } };
-  const media = await first.client.callTool({ name: 'send_message', arguments: sendArguments(mediaArgs) });
+  const mediaArgs = { message: { kind: 'document', url: `data:application/pdf;base64,${Buffer.alloc(8 * 1024 * 1024).toString('base64')}` }, options: { to: '5511999999999' } };
+  const media = await first.client.callTool({ name: 'send_message', arguments: mediaArgs });
   expect(media.isError).not.toBe(true);
   expect(receivedMediaBytes).toBe(8 * 1024 * 1024);
-  const oversized = await first.client.callTool({ name: 'send_message', arguments: sendArguments({ message: { ...mediaArgs.message, source: { kind: 'base64', dataBase64: Buffer.alloc(8 * 1024 * 1024 + 1).toString('base64') } } }) });
+  const oversized = await first.client.callTool({ name: 'send_message', arguments: { ...mediaArgs, message: { ...mediaArgs.message, url: `data:application/pdf;base64,${Buffer.alloc(8 * 1024 * 1024 + 1).toString('base64')}` } } });
   expect(oversized.structuredContent).toMatchObject({ data: { error: { code: 'media_too_large' } } });
   const sticker = await first.client.callTool({ name: 'send_message', arguments: { message: { kind: 'sticker', url: 'https://media.example.test/fixture.webp' }, options: { to: '5511999999999' } } });
   expect(sticker.isError).not.toBe(true);

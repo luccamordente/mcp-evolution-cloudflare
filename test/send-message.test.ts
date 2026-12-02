@@ -122,6 +122,41 @@ it('rejects unapproved downloads without sending or leaking their URL', async ()
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+const inlineImage = 'data:image/png;base64,AQI=';
+const inlineVideo = 'data:video/mp4;base64,AwQ=';
+const buttonMedia = { kind: 'buttons', title: 'Agenda', description: 'Escolha', footer: 'WaPilot', buttons: [{ kind: 'reply', label: 'Confirmar', id: 'confirm' }] };
+
+it.each([
+  { message: { kind: 'sticker', url: inlineImage }, route: '/send/sticker', attributes: { body: { media: { url: inlineImage } } } },
+  { message: { ...buttonMedia, header: { kind: 'image', url: inlineImage } }, route: '/send/button', attributes: { imageUrl: inlineImage } },
+  { message: { ...buttonMedia, header: { kind: 'video', url: inlineVideo } }, route: '/send/button', attributes: { videoUrl: inlineVideo } },
+  { message: { kind: 'carousel', cards: [{ header: { imageUrl: inlineImage }, body: { text: 'Image' } }, { header: { videoUrl: inlineVideo }, body: { text: 'Video' } }] }, route: '/send/carousel', attributes: { cards: [{ header: { imageUrl: inlineImage } }, { header: { videoUrl: inlineVideo } }] } },
+])('sends inline media to $route without a download origin', async ({ message, route, attributes }) => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ jsonapi: { version: '1.1' }, data: { type: 'message', id: 'INLINE' } }));
+  const sent = await rpc('tools/call', { name: 'send_message', arguments: { message, options: { to: recipient } } });
+  expect(sent.result).toMatchObject({ structuredContent: { data: { outcome: 'accepted', messageId: 'INLINE' } } });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(String(fetcher.mock.calls[0][0])).toBe(`https://provider.invalid${route}`);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({ data: { attributes } });
+});
+
+it('rejects an aggregate inline size above the attachment limit', async () => {
+  env.MAX_MEDIA_BYTES = '3';
+  const fetcher = vi.spyOn(globalThis, 'fetch');
+  const message = { kind: 'carousel', cards: [{ header: { imageUrl: inlineImage }, body: { text: 'Image' } }, { header: { videoUrl: inlineVideo }, body: { text: 'Video' } }] };
+  const result = await rpc('tools/call', { name: 'send_message', arguments: { message, options: { to: recipient } } });
+  expect(result.result).toMatchObject({ isError: true, structuredContent: { data: { error: { code: 'media_too_large' }, dispatchState: 'not_started' } } });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('keeps action button destinations restricted to HTTPS', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch');
+  const message = { ...buttonMedia, buttons: [{ kind: 'url', label: 'Abrir', url: inlineImage }] };
+  const result = await rpc('tools/call', { name: 'send_message', arguments: { message, options: { to: recipient } } });
+  expect(result.result.isError).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it('maps approved interactive downloads and callback destinations without mixing their schemas', async () => {
   env.SEND_MEDIA_ORIGINS = 'https://media.example.test';
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ jsonapi: { version: '1.1' }, data: { type: 'message', id: 'CARD' } }));

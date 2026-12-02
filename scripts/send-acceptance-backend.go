@@ -50,7 +50,7 @@ func (webhookSink) CallWebhook(*instance_model.Instance, string, []byte) {}
 
 type retainedSource struct{}
 
-func (retainedSource) InsertMessage(message_model.Message) error { return nil }
+func (retainedSource) InsertMessageContext(context.Context, message_model.Message) error { return nil }
 func (retainedSource) GetMessageByID(id string, _ ...string) (*message_model.Message, error) {
 	if id == "EVENT_SOURCE" {
 		return &message_model.Message{InstanceID: "instance", MessageID: id, Source: "5511777777777@lid", Sender: "5511999999999@s.whatsapp.net", Body: json.RawMessage(`{"text":"Quoted event fixture"}`)}, nil

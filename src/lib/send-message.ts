@@ -32,9 +32,19 @@ const chat = {
 };
 const interactiveChat = { to: chat.to, replyTo: chat.replyTo, delayMs: chat.delayMs, formatJid: chat.formatJid };
 const customId = { customMessageId: identifier.optional().describe('Optional WhatsApp message ID. This does not replace idempotencyKey.') };
+const dataUrl = z.string().describe('Read the file bytes and supply a data URL: data:<mime>;base64,<bytes>.');
+const mediaUrl = z.string().min(1).describe('A Base64 data URL for this media type, or an approved HTTPS media URL.');
+const dataUrlPrefix = /^data:([a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+);base64,/i;
+
+function parseMediaDataUrl(url: string, path: string) {
+  const prefix = dataUrlPrefix.exec(url.slice(0, 220));
+  if (!prefix || prefix[1].length > 200) throw new SendMessageInputError('invalid_base64', 400, 'Expected a Base64 media data URL.', path);
+  return { mimeType: prefix[1].toLowerCase(), dataBase64: url.slice(prefix[0].length) };
+}
+
 const source = z.object({
   kind: z.literal('base64'),
-  dataBase64: z.string().min(1).describe('Base64 attachment bytes without a data URL prefix.'),
+  dataBase64: z.string(),
 }).strict();
 const media = { ...chat, ...customId, mimeType: mime, source, caption: z.string().max(2000).optional() };
 const button = z.discriminatedUnion('kind', [
@@ -48,7 +58,7 @@ const buttonSet = z.array(button).min(1).max(10).superRefine((buttons, ctx) => {
   if (replies && (replies !== buttons.length || replies > 3)) ctx.addIssue({ code: 'custom', message: 'WaPilot supports up to three reply buttons together, or action buttons without replies.' });
 });
 const row = z.object({ title: label, description: z.string().max(1000).optional(), rowId: identifier }).strict();
-const header = z.object({ title: label.optional(), subtitle: label.optional(), imageUrl: httpsUrl.optional(), videoUrl: httpsUrl.optional() }).strict().refine(value => Boolean(value.imageUrl) !== Boolean(value.videoUrl), 'WaPilot carousel cards require exactly one image or video URL.');
+const header = z.object({ title: label.optional(), subtitle: label.optional(), imageUrl: mediaUrl.optional(), videoUrl: mediaUrl.optional() }).strict().refine(value => Boolean(value.imageUrl) !== Boolean(value.videoUrl), 'WaPilot carousel cards require exactly one image or video URL.');
 
 const eventName = z.string().trim().min(1).refine(value => value.length <= 200, 'WaPilot event names allow at most 200 UTF-16 units.');
 const eventDescription = z.string().min(1).refine(value => value.length <= 10000, 'WaPilot event descriptions allow at most 10000 UTF-16 units.');
@@ -72,8 +82,8 @@ export const outgoingMessageSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list'), ...interactiveChat, title: label, description: text, buttonText: label, footerText: label, sections: z.array(z.object({ title: label.optional(), rows: z.array(row).min(1).max(10) }).strict()).min(1).max(10) }).strict(),
   z.object({ kind: z.literal('location'), ...chat, ...customId, name: label, latitude: z.number().min(-90).max(90).refine(value => value !== 0, 'WaPilot cannot send zero latitude with the current service.'), longitude: z.number().min(-180).max(180).refine(value => value !== 0, 'WaPilot cannot send zero longitude with the current service.'), address: text }).strict(),
   z.object({ kind: z.literal('contact'), ...chat, ...customId, fullName: label, organization: label.optional(), phone: identifier }).strict(),
-  z.object({ kind: z.literal('sticker'), ...chat, ...customId, url: httpsUrl }).strict(),
-  z.object({ kind: z.literal('buttons'), ...interactiveChat, title: label, description: text, footer: label, buttons: buttonSet, header: z.object({ kind: z.enum(['image', 'video']), url: httpsUrl }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('sticker'), ...chat, ...customId, url: mediaUrl }).strict(),
+  z.object({ kind: z.literal('buttons'), ...interactiveChat, title: label, description: text, footer: label, buttons: buttonSet, header: z.object({ kind: z.enum(['image', 'video']), url: mediaUrl }).strict().optional() }).strict(),
   z.object({ kind: z.literal('carousel'), to: chat.to, delayMs: chat.delayMs, footer: label.optional(), cards: z.array(z.object({ header, body: z.object({ text }).strict(), footer: label.optional(), buttons: buttonSet.optional() }).strict()).min(1).max(10) }).strict(),
   z.object({ kind: z.literal('forward'), to: chat.to, source: z.object({ conversationId: identifier, messageId: identifier }).strict() }).strict(),
   z.object({ kind: z.literal('status_text'), ...customId, text }).strict(),
@@ -92,7 +102,7 @@ export const outgoingMessageSchema = z.discriminatedUnion('kind', [
       : message.kind === 'gif' ? ['image/gif', 'video/mp4'].includes(mimeType)
       : message.kind === 'voice_note' ? mimeType.startsWith('audio/')
       : mimeType.startsWith('application/');
-    if (!allowed) ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'WaPilot MIME type does not match this message kind.' });
+    if (!allowed) ctx.addIssue({ code: 'custom', path: ['url'], message: 'WaPilot media URL MIME type does not match this message kind.' });
   }
   if (message.kind === 'video' && message.fileName && !message.gifPlayback) ctx.addIssue({ code: 'custom', path: ['fileName'], message: 'WaPilot accepts a video file name only for looping playback metadata.' });
   if ('mentions' in message && message.mentions && !message.to.endsWith('@g.us')) ctx.addIssue({ code: 'custom', path: ['mentions'], message: 'WaPilot mentions require a group recipient.' });
@@ -115,30 +125,34 @@ const kindDescriptions = {
   text: 'Send plain text.', link: 'Send text with an HTTPS link preview.', image: 'Send JPEG, PNG, or WebP image bytes.', video: 'Send MP4 video bytes.',
   voice_note: 'Send audio bytes as a WhatsApp voice note.', document: 'Send application/* file bytes with an optional filename.', gif: 'Send GIF or MP4 looping media.',
   event: 'Send a WhatsApp event with timezone-aware start and optional end and location.', poll: 'Send a poll with distinct answer options.', list: 'Send a selectable list with sections and rows.',
-  location: 'Send a named geographic location.', contact: 'Send a contact card with name and phone.', sticker: 'Send a sticker from an approved HTTPS URL.',
+  location: 'Send a named geographic location.', contact: 'Send a contact card with name and phone.', sticker: 'Send a sticker from a Base64 data URL or an approved HTTPS URL.',
   buttons: 'Send action buttons with compatible optional media header.', carousel: 'Send a sequence of media cards.', forward: 'Forward a retained message identified in message.source.',
 } satisfies Record<Exclude<z.infer<typeof outgoingMessageSchema>['kind'], 'status_text' | 'status_image' | 'status_video'>, string>;
 const variants = outgoingMessageSchema.options.flatMap(variant => {
   const kind = variant.shape.kind.value;
   if (kind === 'status_text' || kind === 'status_image' || kind === 'status_video') return [];
   const keys = Object.fromEntries(Object.keys(variant.shape).filter(key => key in sharedKeys).map(key => [key, true]));
-  if ('mimeType' in variant.shape) keys.source = true;
-  return [z.object(Object.fromEntries(Object.entries(variant.shape).filter(([key]) => !(key in keys)))).strict().describe(kindDescriptions[kind])];
+  const fields = Object.fromEntries(Object.entries(variant.shape).filter(([key]) => !(key in keys) && (key !== 'source' || !('mimeType' in variant.shape))));
+  return [z.object('mimeType' in variant.shape ? { ...fields, url: dataUrl } : fields).strict().describe(kindDescriptions[kind])];
 });
 export const sendMessageInput = z.object({
-  message: z.union(variants).describe('Choose message.kind from the advertised variants and supply its content fields. Recipient, connection, media bytes, and shared send fields belong in options. Forwarding keeps its source identifiers in message.source.'),
+  message: z.union(variants).describe('Choose message.kind from the advertised variants and supply its content fields. Put media data URLs in the message and recipient, connection, and shared send fields in options. Forwarding keeps its source identifiers in message.source.'),
   options: z.object({
     ...sharedSend,
     to: sharedSend.to.describe('Recipient number, individual JID, or group JID. Resolve people with search_contacts and groups with search_groups. Use status only with text, image, or video.'),
-    mediaSource: source.optional().describe('Original attachment bytes as {kind: base64, dataBase64}; omit any data URL prefix. Required by image, video, voice_note, document, and gif; other kinds use their own fields.'), mimeType: mime.optional(),
     connectionId: z.string().uuid().optional().describe('Internal UUID from search_connections. Omit to use the default connection.'),
     idempotencyKey: identifier.optional().describe('Unique key for one intended send, deduplicated for 24 hours with identical arguments on the same connection. Preserve the key and arguments. Check get_message after an unconfirmed outcome; never automatically resend or change the key to bypass uncertainty.'),
   }).strict(),
 }).strict();
 export function expandSendMessage(input: z.infer<typeof sendMessageInput>): OutgoingMessage {
-  const { connectionId: _connection, idempotencyKey: _key, mediaSource, ...envelope } = input.options;
-  const candidate = { ...input.message, ...envelope, ...(mediaSource ? { source: mediaSource } : {}) };
+  const { connectionId: _connection, idempotencyKey: _key, ...envelope } = input.options;
+  let candidate: Record<string, unknown> = { ...input.message, ...envelope };
   const { kind } = z.object({ kind: z.string() }).parse(input.message);
+  if (['image', 'video', 'voice_note', 'document', 'gif'].includes(kind)) {
+    const { url, ...fields } = z.looseObject({ url: dataUrl }).parse(candidate);
+    const { mimeType, dataBase64 } = parseMediaDataUrl(url, 'message.url');
+    candidate = { ...fields, mimeType, source: { kind: 'base64', dataBase64 } };
+  }
   if (envelope.to === 'status' && ['text', 'image', 'video'].includes(kind)) {
     const { to: _to, ...status } = candidate;
     return outgoingMessageSchema.parse({ ...status, kind: `status_${kind}` });
@@ -150,42 +164,78 @@ export type OutgoingMessage = z.infer<typeof outgoingMessageSchema>;
 export type SendMessageInput = z.infer<typeof sendMessageInput>;
 
 export class SendMessageInputError extends Error {
-  constructor(public readonly code: 'invalid_base64' | 'media_too_large' | 'media_origin_not_allowed', public readonly status: number, message: string) { super(message); }
+  constructor(public readonly code: 'invalid_base64' | 'media_too_large' | 'media_origin_not_allowed', public readonly status: number, message: string, public readonly path?: string) { super(path ? `WaPilot ${path}. ${message}` : message); }
 }
 
 export async function prepareSendMessage(message: OutgoingMessage, env: Pick<Env, 'MAX_MEDIA_BYTES' | 'SEND_MEDIA_ORIGINS' | 'EVOLUTION_BASE_URL'>) {
   if (message.kind === 'event') message = { ...message, to: message.to.includes('@') ? message.to : `${message.to.replace(/^\+/, '')}@s.whatsapp.net`, startTime: new Date(message.startTime).toISOString(), ...(message.endTime ? { endTime: new Date(message.endTime).toISOString() } : {}) };
-  const max = Number(env.MAX_MEDIA_BYTES ?? 8 * 1024 * 1024);
-  let contentHash: string | undefined;
+  let remaining = Number(env.MAX_MEDIA_BYTES ?? 8 * 1024 * 1024);
+  const decode = async (encoded: string, path: string) => {
+    const tooLarge = () => new SendMessageInputError('media_too_large', 413, 'Media exceeds the configured byte limit.', path);
+    if (encoded.length > Math.ceil(remaining * 4 / 3) + 2) throw tooLarge();
+    let binary: string;
+    try { binary = atob(encoded); }
+    catch { throw new SendMessageInputError('invalid_base64', 400, 'Expected valid Base64 media bytes.', path); }
+    if (!binary.length) throw new SendMessageInputError('invalid_base64', 400, 'Media bytes are required.', path);
+    if (binary.length > remaining) throw tooLarge();
+    remaining -= binary.length;
+    return { dataBase64: btoa(binary), contentHash: await sha256(Uint8Array.from(binary, character => character.charCodeAt(0)).buffer) };
+  };
   if ('mimeType' in message) {
-    message = { ...message, mimeType: message.mimeType.split(';')[0].trim().toLowerCase() };
-    const encoded = message.source.dataBase64;
-    if (encoded.length > Math.ceil(max * 1.4)) throw new SendMessageInputError('media_too_large', 413, 'WaPilot attachment exceeds the configured byte limit.');
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      const binary = atob(encoded.replace(/\s/g, ''));
-      bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
-    } catch { throw new SendMessageInputError('invalid_base64', 400, 'WaPilot attachment requires valid Base64 without a data URL prefix.'); }
-    if (!bytes.byteLength) throw new SendMessageInputError('invalid_base64', 400, 'WaPilot attachments cannot be empty.');
-    if (bytes.byteLength > max) throw new SendMessageInputError('media_too_large', 413, 'WaPilot attachment exceeds the configured byte limit.');
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    message = { ...message, source: { kind: 'base64', dataBase64: btoa(binary) } };
-    contentHash = await sha256(bytes.buffer);
-  }
-  const downloadUrls: string[] = [];
-  if (message.kind === 'sticker') downloadUrls.push(message.url);
-  if (message.kind === 'link') downloadUrls.push(...previewUrls(message.text));
-  if (message.kind === 'buttons' && message.header) downloadUrls.push(message.header.url);
-  if (message.kind === 'carousel') for (const card of message.cards) {
-    if (card.header.imageUrl) downloadUrls.push(card.header.imageUrl);
-    if (card.header.videoUrl) downloadUrls.push(card.header.videoUrl);
+    const mimeType = message.mimeType.split(';')[0].trim().toLowerCase();
+    const { dataBase64, contentHash } = await decode(message.source.dataBase64, 'message.url');
+    return {
+      message: { ...message, mimeType, source: { kind: 'base64' as const, dataBase64 } },
+      fingerprint: { ...message, mimeType, source: { kind: 'base64', contentHash } },
+    };
   }
   const origins = approvedMediaOrigins(env.SEND_MEDIA_ORIGINS, env.EVOLUTION_BASE_URL);
-  for (const url of downloadUrls) if (!origins.includes(new URL(url).origin)) throw new SendMessageInputError('media_origin_not_allowed', 400, 'WaPilot only accepts download URLs from operator-approved media origins.');
-  const fingerprint = 'mimeType' in message
-    ? { ...message, source: { kind: 'base64', contentHash } } : message;
-  return { message, fingerprint };
+  const approve = (url: string, path: string) => {
+    if (!httpsUrl.safeParse(url).success || !origins.includes(new URL(url).origin)) {
+      throw new SendMessageInputError('media_origin_not_allowed', 400, 'Use a media URL from an approved HTTPS origin.', path);
+    }
+  };
+  const prepareUrl = async (url: string, kind: 'image' | 'video', path: string) => {
+    if (!/^data:/i.test(url)) {
+      approve(url, path);
+      return { url, digest: url };
+    }
+    const { mimeType: mime, dataBase64: encoded } = parseMediaDataUrl(url, path);
+    if (!(kind === 'video' ? mime === 'video/mp4' : ['image/jpeg', 'image/png', 'image/webp'].includes(mime))) {
+      throw new SendMessageInputError('invalid_base64', 400, 'Media MIME type does not match this field.', path);
+    }
+    const { dataBase64, contentHash } = await decode(encoded, path);
+    return { url: `data:${mime};base64,${dataBase64}`, digest: `data:${mime};sha256,${contentHash}` };
+  };
+  switch (message.kind) {
+    case 'link':
+      for (const url of previewUrls(message.text)) approve(url, 'message.text');
+      break;
+    case 'sticker': {
+      const { url, digest } = await prepareUrl(message.url, 'image', 'message.url');
+      return { message: { ...message, url }, fingerprint: { ...message, url: digest } };
+    }
+    case 'buttons':
+      if (message.header) {
+        const { url, digest } = await prepareUrl(message.header.url, message.header.kind, 'message.header.url');
+        return { message: { ...message, header: { ...message.header, url } }, fingerprint: { ...message, header: { ...message.header, url: digest } } };
+      }
+      break;
+    case 'carousel': {
+      const cards: typeof message.cards = [];
+      const fingerprints: typeof message.cards = [];
+      for (const [index, card] of message.cards.entries()) {
+        const field = card.header.imageUrl === undefined ? 'videoUrl' : 'imageUrl';
+        const value = card.header[field];
+        if (!value) throw new SendMessageInputError('invalid_base64', 400, 'A carousel header needs a media URL.', `message.cards.${index}.header.${field}`);
+        const { url, digest } = await prepareUrl(value, field === 'imageUrl' ? 'image' : 'video', `message.cards.${index}.header.${field}`);
+        cards.push({ ...card, header: { ...card.header, [field]: url } });
+        fingerprints.push({ ...card, header: { ...card.header, [field]: digest } });
+      }
+      return { message: { ...message, cards }, fingerprint: { ...message, cards: fingerprints } };
+    }
+  }
+  return { message, fingerprint: message };
 }
 
 export function messagePresentation(message: OutgoingMessage): Pick<SendReceipt, 'to' | 'text' | 'isReply'> {

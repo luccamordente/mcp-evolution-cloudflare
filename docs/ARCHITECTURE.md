@@ -1,6 +1,6 @@
 # Arquitetura
 
-Para conhecer o catálogo MCP e os limites de cada ferramenta, consulte [TOOLS.md](TOOLS.md). Mídia e respostas são opções de `get_message`; os campos comuns de envio ficam em `options`, com `mediaSource` e `mimeType` compartilhados e Status via `to: "status"`. A consulta operacional por chave usa `get_message` com `options.idempotencyKey`.
+Para conhecer o catálogo MCP e os limites de cada ferramenta, consulte [TOOLS.md](TOOLS.md). Mídia e respostas são opções de `get_message`; os campos comuns de envio ficam em `options`, e Status usa `to: "status"`. A consulta operacional por chave usa `get_message` com `options.idempotencyKey`.
 
 
 O endpoint público é `POST /mcp`. O Worker cria um servidor MCP e transporte por troca HTTP a cada request. A entrada moderna usa `legacy: 'reject'` e `responseMode: 'json'`; o adaptador `src/lib/mcp-http.ts` também atende envelopes 2025 por transporte stateless com `enableJsonResponse: true`; não existem sessões de transporte, `Mcp-Session-Id`, SSE, WebSocket, `/sse` ou `createLegacyMcpHandler`.
@@ -97,7 +97,7 @@ O agendamento do Worker remove registros com `expires_at` vencido após 90 dias 
 
 O handler único em `src/lib/mcp.ts` conserva escopo `mcp:write`, resolução do usuário e conexão, preparação, idempotência, auditoria e resultado. `EvolutionGoClient.sendMessage` concentra a tradução para rotas e documentos JSON:API e não repete escritas. As antigas ferramentas e métodos de texto, resposta, mídia e encaminhamento foram removidos. O contrato HTTP e o stdio compartilham esse modelo.
 
-Os anexos comuns entram somente em Base64. Figurinha, URLs no texto de prévia de link e cabeçalhos de mensagens interativas usam downloads do provedor, restritos pelo Worker às origens HTTPS exatas de `SEND_MEDIA_ORIGINS`. A origem da API não pode ser aprovada. Essa validação não controla DNS ou redirects no provedor; a configuração exige origens confiáveis administradas pelo operador, inclusive redirects e assets referenciados nos metadados de prévia. Links de botões são destinos apresentados ao usuário, não downloads do Worker.
+Anexos comuns e mídia no Status usam URLs de dados Base64 no campo `message.url`. Figurinhas e cabeçalhos de mensagens interativas também aceitam URLs de dados nos próprios campos de mídia. O Worker valida o MIME e o limite agregado de bytes em linha. O adaptador usa Base64 simples em `/send/media`, multipart em Status e URLs de dados normalizadas nas rotas interativas e de figurinha. URLs HTTPS para mídia ou prévias de link usam downloads do provedor, restritos às origens exatas de `SEND_MEDIA_ORIGINS`. A origem da API não pode ser aprovada. Essa validação não controla DNS ou redirects no provedor; a configuração exige origens confiáveis administradas pelo operador, inclusive redirects e assets referenciados nos metadados de prévia. Links de botões são destinos apresentados ao usuário, não downloads do Worker.
 
 ## Idempotência de envios
 
@@ -109,7 +109,7 @@ A validade não depende do Cron já ter rodado; `cleanupSendOperations` remove o
 
 ## Envio de GIFs
 
-O contrato público usa `send_message` com `kind: "gif"`, `mimeType: image/gif` e fonte Base64. A conversão pertence ao backend Evolution Go, que normaliza o GIF antes do upload e constrói `VideoMessage` com MIME `video/mp4` e `GifPlayback=true`. O Worker não executa conversão nem recebe dependências de vídeo. A variante `gif` solicita loop para GIF ou MP4. A variante `video` aceita `gifPlayback` opcional em `data.attributes` para MP4s que devem reproduzir em loop. A ausência da opção em `video` preserva o vídeo comum.
+O contrato público usa `send_message` com `kind: "gif"` e uma URL de dados com MIME `image/gif` em `message.url`. A conversão pertence ao backend Evolution Go, que normaliza o GIF antes do upload e constrói `VideoMessage` com MIME `video/mp4` e `GifPlayback=true`. O Worker não executa conversão nem recebe dependências de vídeo. A variante `gif` solicita loop para GIF ou MP4. A variante `video` aceita `gifPlayback` opcional em `data.attributes` para MP4s que devem reproduzir em loop. A ausência da opção em `video` preserva o vídeo comum.
 
 O backend limita entrada e saída a 8 MiB, cada dimensão a 2048 pixels, a animação a 300 quadros e 30 segundos e o total a 32 milhões de pixels decodificados. O prazo de conversão é 20 segundos, com duas conversões simultâneas. São limites de recursos locais, independentes do limite de entrada configurável no Worker e do prazo de 60 segundos de `/send/media`. Falhas não autorizam repetição automática de escrita.
 

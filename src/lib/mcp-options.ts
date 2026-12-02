@@ -5,11 +5,11 @@ export class OptionsError extends Error {
   constructor(public readonly code: 'invalid_options' | 'incompatible_include' | 'incompatible_encoding_format', message: string, public readonly validationIssues?: { path: string; code: string; message: string }[]) { super(message); }
 }
 export function invalidOptions(error: z.ZodError, prefix = 'options') {
-  const shared = new Set(['to', 'replyTo', 'mentions', 'delayMs', 'customMessageId', 'formatJid', 'mimeType']);
+  const shared = new Set(['to', 'replyTo', 'mentions', 'delayMs', 'customMessageId', 'formatJid']);
   const issues = error.issues.slice(0, 8).map(issue => {
     const [first, ...rest] = issue.path;
-    const path = prefix === 'message' && typeof first === 'string' && (shared.has(first) || first === 'source')
-      ? ['options', first === 'source' ? 'mediaSource' : first, ...rest]
+    const path = prefix === 'message' && typeof first === 'string' && shared.has(first)
+      ? ['options', first, ...rest]
       : [prefix, ...issue.path];
     return { path: path.filter(String).join('.'), code: issue.code, message: issue.message };
   });

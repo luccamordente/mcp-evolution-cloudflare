@@ -1,6 +1,6 @@
 # Contrato de `send_message`
 
-O catálogo MCP atual usa somente `search_connections`, `search_contacts`, `search_groups`, `search_messages`, `get_message` e `send_message`. Para os argumentos e limites, consulte [o contrato atual](TOOLS.md). Mídia e respostas são opções de `get_message`; os campos comuns de envio ficam em `options`, com `mediaSource` e `mimeType` compartilhados e Status via `to: "status"`. A consulta operacional por chave usa `get_message` com `options.idempotencyKey`.
+O catálogo MCP atual usa somente `search_connections`, `search_contacts`, `search_groups`, `search_messages`, `get_message` e `send_message`. Para os argumentos e limites, consulte [o contrato atual](TOOLS.md). Mídia e respostas são opções de `get_message`; os campos comuns de envio ficam em `options`, e Status usa `to: "status"`. A consulta operacional por chave usa `get_message` com `options.idempotencyKey`.
 
 
 `send_message` é a única ferramenta MCP de envio. O catálogo HTTP e o catálogo stdio compartilham os schemas de `src/lib/send-message.ts`. O adaptador em `src/lib/evolution.ts` converte cada variante para a rota correspondente do provedor. Campos desconhecidos ou incompatíveis com a variante são rejeitados.
@@ -12,7 +12,7 @@ O catálogo MCP atual usa somente `search_connections`, `search_contacts`, `sear
 | `options.connectionId` | UUID interno opcional. A ausência seleciona a conexão padrão do usuário. |
 | `options.idempotencyKey` | Chave opaca opcional, de 1 a 200 caracteres após remover espaços nas extremidades. Não contém conteúdo da mensagem. |
 | `message` | Objeto obrigatório, discriminado por `kind`, contendo somente campos específicos da variante. |
-| `options` | Objeto obrigatório com `to`, citação e demais campos comuns; mídia usa `mediaSource` e `mimeType`. |
+| `options` | Objeto obrigatório com `to`, citação e demais campos comuns. |
 
 O HTTP exige OAuth com `mcp:write`. O stdio recebe permissões do processo local confiável. Ambos resolvem o usuário e a conexão antes de usar a credencial da instância. A chave administrativa não autentica envios.
 
@@ -43,7 +43,7 @@ Os campos desta tabela são próprios da variante. Campos opcionais usam `?`. As
 
 ### Opções de conversa
 
-Os campos abaixo pertencem a `options`, assim como `customMessageId`, `mediaSource` e `mimeType`.
+Os campos abaixo pertencem a `options`, assim como `customMessageId`.
 
 `text`, `link`, `image`, `video`, `voice_note`, `document`, `gif`, `poll`, `list`, `location`, `contact`, `sticker` e `buttons` aceitam estas opções:
 
@@ -63,7 +63,7 @@ Os campos abaixo pertencem a `options`, assim como `customMessageId`, `mediaSour
 
 ### Mídia e URLs
 
-`options.mimeType` informa o MIME e `options.mediaSource`, a fonte de anexos, é `{ kind: "base64", dataBase64: "..." }`, sem prefixo de URL de dados. O limite de bytes é `MAX_MEDIA_BYTES`, com padrão de 8 MiB. O Worker normaliza espaços e padding do Base64 e normaliza MIME antes do envio e do cálculo de idempotência. O registro operacional guarda o hash dos bytes, sem guardar o arquivo.
+O cliente lê os bytes do arquivo e envia `message.url` no formato `data:<mime>;base64,<bytes>` para anexos de conversa e mídia no Status. O limite é `MAX_MEDIA_BYTES`, com padrão de 8 MiB decodificados na soma das mídias em linha da chamada. Para idempotência, o Worker usa o MIME normalizado e o hash dos bytes. O arquivo fica fora do registro operacional.
 
 | Variante | MIME aceito |
 | --- | --- |
@@ -75,9 +75,19 @@ Os campos abaixo pertencem a `options`, assim como `customMessageId`, `mediaSour
 
 `gif` solicita reprodução em loop. Um GIF de entrada é convertido pelo backend para MP4 silencioso. `video` conserva vídeo comum, exceto quando `gifPlayback: true` solicita loop. Consulte o [envelope público de envio](TOOLS.md#envio-e-idempotência).
 
-`sticker.url`, URLs presentes em `link.text`, cabeçalhos de botões e imagens/vídeos dos cartões são downloads remotos executados pelo provedor. Eles exigem uma origem HTTPS exata em `SEND_MEDIA_ORIGINS`, separada das allowlists de leitura. A configuração vazia bloqueia esses downloads. URLs não aceitam credenciais ou fragmentos, e a origem da API é excluída da allowlist.
+Figurinhas, cabeçalhos de botões e cabeçalhos de carrosséis aceitam URLs de dados ou HTTPS nos campos `message.url`, `message.header.url`, e `header.imageUrl` ou `header.videoUrl` de cada cartão. URLs de dados são decodificadas antes do envio. Os downloads de mídia HTTPS e de prévias de link exigem origens HTTPS exatas em `SEND_MEDIA_ORIGINS`. A configuração vazia bloqueia esses downloads. URLs HTTPS não aceitam credenciais ou fragmentos, e a origem da API é excluída da lista.
 
 A verificação de origem no Worker não controla DNS, redirecionamentos ou rede do processo do provedor. O operador aprova somente origens confiáveis, inclusive seus redirecionamentos e assets referenciados nos metadados de prévia. Todas as URLs identificadas em `link.text` precisam ser HTTPS e aprovadas. URLs de prévia aceitam somente a sintaxe ASCII preservada pelo extrator do backend; outros caracteres exigem percent-encoding. Isso impede aprovar um host normalizado diferente daquele que o backend extrai do texto. O backend obtém título, descrição e imagem dos metadados da página. URLs de botões são destinos apresentados ao usuário, não fontes de download validadas por essa allowlist.
+
+Exemplo de imagem e nota de voz. Substitua os valores `<bytes>` pelo Base64 dos respectivos arquivos.
+
+```json
+{"message":{"kind":"image","url":"data:image/png;base64,<bytes>"},"options":{"to":"123@g.us"}}
+```
+
+```json
+{"message":{"kind":"voice_note","url":"data:audio/wav;base64,<bytes>"},"options":{"to":"123@g.us"}}
+```
 
 ### Enquetes, listas e botões
 
@@ -207,8 +217,8 @@ O suporte eventual de cada item abaixo requer uma implementação verificada ant
 | Pix | Os campos existem no tipo de botão, mas o serviço rejeita esse envio porque há descarte silencioso no protocolo usado. |
 | Anexo de áudio comum | A rota `audio` atual produz nota de voz. Exige suporte distinto para áudio sem PTT. |
 | Nota de vídeo | Há construção `ptv` no caminho de URL, mas o caminho de bytes e a tradução por MIME não o preservam de forma completa. |
-| Fonte URL para anexos comuns | O provedor possui esse caminho. O contrato público atual aceita bytes Base64; ampliar exige controle do download no processo que o executa. |
-| Figurinha por bytes ou animada | O contrato atual de figurinha aceita URL e converte imagem. Exige contrato separado antes de prometer outros formatos. |
+| Fonte HTTPS para anexos comuns | O contrato público exige uma URL de dados para anexos comuns. |
+| Figurinha animada | Figurinhas aceitam imagens estáticas por URL de dados ou HTTPS e são convertidas para WebP. Formatos animados exigem um contrato próprio. |
 | Metadados manuais de prévia | O tipo Go declara `url`, `title`, `description` e `imgUrl`, mas o serviço extrai a URL do texto e substitui os metadados por conteúdo obtido da página. O WaPilot não anuncia esses campos como controles efetivos. |
 | Corpo acima dos cartões | O tradutor JSON:API atual não preserva esse campo do carrossel. O WaPilot não anuncia um campo ignorado. |
 | Citação e `formatJid` em carrossel | Há campos declarados, mas o fluxo não preserva toda a semântica no envio central. Não são anunciados nesta variante. |

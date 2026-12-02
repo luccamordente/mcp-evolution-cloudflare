@@ -266,9 +266,9 @@ describe('GIF acceptance', () => {
     expect(JSON.stringify({ result, outbound: [...outbound.values()], audits })).not.toContain(gifBase64);
   });
 
-  it('accepts an MP4 playback option and normalizes MIME case and parameters', async () => {
+  it('accepts an MP4 playback option and normalizes the data URL MIME case', async () => {
     const { call, requests } = await harness(() => acceptedGIF());
-    const result = await call('send_message', sendArguments({ message: { kind: 'video', to: '551142000028', mimeType: ' VIDEO/MP4 ; codecs=avc1', gifPlayback: true, source: { kind: 'base64', dataBase64: btoa('mp4-fixture') } } }));
+    const result = await call('send_message', { message: { kind: 'video', url: `data:VIDEO/MP4;base64,${btoa('mp4-fixture')}`, gifPlayback: true }, options: { to: '551142000028' } });
     expect(result.isError).toBeFalsy();
     expect(requests[0].body.data.attributes).toMatchObject({ encodingFormat: 'video/mp4', gifPlayback: true });
   });

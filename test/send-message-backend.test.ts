@@ -142,6 +142,32 @@ describe.runIf(Boolean(backendUrl))('MCP to real Go native-message acceptance', 
     expect(JSON.stringify(carousel.message)).toContain('https://example.test/product');
   });
 
+  it('uploads inline sticker, button header, and carousel bytes', async () => {
+    const imageUrl = `data:image/png;base64,${image}`;
+    const videoUrl = `data:video/mp4;base64,${video}`;
+    const uploadedImage = { URL: 'https://upload.invalid/media', mimetype: 'image/png', fileLength: Buffer.from(image, 'base64').byteLength };
+    const uploadedVideo = { URL: 'https://upload.invalid/media', mimetype: 'video/mp4', fileLength: Buffer.from(video, 'base64').byteLength };
+    const sticker = await native({ kind: 'sticker', ...chat, url: imageUrl });
+    expect(sticker.message).toMatchObject({ stickerMessage: { URL: 'https://upload.invalid/media', mimetype: 'image/webp' } });
+    const buttons = await native({ kind: 'buttons', ...chat, title: 'Opções', description: 'Escolha', footer: 'WaPilot', buttons: [{ kind: 'reply', label: 'Sim', id: 'yes' }], header: { kind: 'image', url: imageUrl } });
+    expect(buttons.message).toMatchObject({ interactiveMessage: { header: { hasMediaAttachment: true, Media: { ImageMessage: uploadedImage } } } });
+    const carousel = await native({ kind: 'carousel', to: chat.to, cards: [{ header: { imageUrl }, body: { text: 'Image card' } }, { header: { videoUrl }, body: { text: 'Video card' } }] });
+    expect(carousel.message).toMatchObject({ interactiveMessage: { InteractiveMessage: { CarouselMessage: { cards: [
+      { header: { hasMediaAttachment: true, Media: { ImageMessage: uploadedImage } }, body: { text: 'Image card' } },
+      { header: { hasMediaAttachment: true, Media: { VideoMessage: uploadedVideo } }, body: { text: 'Video card' } },
+    ] } } } });
+  });
+
+  it('rejects an undecodable inline carousel attachment before dispatch', async () => {
+    const before = capturesSchema.parse(await (await fetch(`${backendUrl}/_captures`)).json()).length;
+    const result = await send({ kind: 'carousel', to: chat.to, cards: [
+      { header: { imageUrl: `data:image/png;base64,${image}` }, body: { text: 'Valid image' } },
+      { header: { imageUrl: 'data:image/png;base64,AQID' }, body: { text: 'Invalid image' } },
+    ] });
+    expect(result.isError).toBe(true);
+    expect(capturesSchema.parse(await (await fetch(`${backendUrl}/_captures`)).json())).toHaveLength(before);
+  });
+
   it('preserves quotes and line breaks in carousel action labels and copy codes', async () => {
     const label = 'Copy "offer"';
     const code = 'FIRST\n"SECOND"';

@@ -48,7 +48,13 @@ or ["document-text"] for document reading whenever needed for the user's task,
 even without an explicit transcription or reading request.
 
 For sending, choose message.kind from the variants in send_message's input
-schema and follow that variant's required fields. Received message MIME types
+schema and follow that variant's required fields. For local media, read the actual
+file bytes and encode them in a Base64 data URL, data:<mime>;base64,<bytes>.
+Put the data URL in message.url for an attachment. For media headers, use the
+field for that variant in the send_message schema. Ask for an accessible copy
+if you cannot read the file bytes. Use voice_note for a WhatsApp voice note,
+or document with application/octet-stream and the original fileName to send
+the original audio file as an attachment. Received message MIME types
 and structured content do not map directly to outgoing message.kind values.
 
 For paginated lists, keep the same filters and advance options.offset by
@@ -128,6 +134,9 @@ gif, event, poll, list, location, contact, sticker, buttons, carousel, forward.
 Choose a kind and follow its fields in the input schema.
 Put the message kind and its content in message. Put the recipient,
 connection, and shared send options in options.
+Use data:<mime>;base64,<bytes> in message.url for attachments or stickers,
+message.header.url for a button media header, or a carousel card header's
+imageUrl or videoUrl. Stickers and headers also accept approved HTTPS media URLs.
 Use options.to: "status" only for text, image, or video.
 Acceptance does not confirm delivery or reading. Inspect an unconfirmed
 send with get_message before considering another send.`,
@@ -321,7 +330,7 @@ function classifyBaseError(error: unknown, operation: string): Omit<McpToolError
   if (error instanceof ForwardSourceError) return { code: error.code, status: error.status, retryable: false, operation, message: error.message, hint: '' };
   if (error instanceof AttachmentError) return { code: error.code, status: error.status, retryable: error.code === 'attachment_download_failed' && (error.status === 429 || error.status >= 500), operation, message: error.message, hint: '' };
   const message = sanitizedMessage(error, 'Unexpected error');
-  if (error instanceof SendMessageInputError) return { code: error.code, status: error.status, retryable: false, operation, message, hint: 'Correct the attachment or use an operator-approved media URL before sending.' };
+  if (error instanceof SendMessageInputError) return { code: error.code, status: error.status, retryable: false, operation, message, hint: 'Correct the media URL before sending.', ...(error.path ? { validationIssues: [{ path: error.path, code: error.code, message }] } : {}) };
   if (error instanceof SendOperationError) {
     return { code: error.code, status: error.code === 'send_idempotency_unavailable' ? 503 : 409, retryable: false, operation, message, hint: 'Reuse the same action key and arguments. Do not resend automatically or change the key to bypass an unconfirmed send. Protection lasts 24 hours.' };
   }

@@ -80,11 +80,15 @@ it('advertises agent guidance, message variants and option descriptions', async 
     $defs: z.record(z.string(), z.object({ anyOf: z.array(z.unknown()).min(1) })),
   }).parse(contacts?.outputSchema);
   expect(output.$defs).toHaveProperty(output.properties.data.$ref.split('/').at(-1)!);
-  const schema = z.object({ properties: z.object({ message: z.object({ anyOf: z.array(z.object({ description: z.string().min(10), properties: z.object({ kind: z.object({ const: z.string() }) }) })) }), options: z.object({ properties: z.object({ idempotencyKey: z.object({ description: z.string() }) }) }) }) }).parse(send?.inputSchema);
+  const schema = z.object({ properties: z.object({ message: z.object({ anyOf: z.array(z.object({ description: z.string().min(10), properties: z.object({ kind: z.object({ const: z.string() }), url: z.object({ description: z.string() }).optional() }) })) }), options: z.object({ properties: z.looseObject({ idempotencyKey: z.object({ description: z.string() }) }) }) }) }).parse(send?.inputSchema);
   const kinds = schema.properties.message.anyOf.map(variant => variant.properties.kind.const);
   expect(kinds).toHaveLength(16);
   expect(kinds).not.toContain('status_text');
   for (const kind of kinds) expect(send?.description).toContain(kind);
+  expect(send?.description).toContain('data:<mime>;base64,<bytes>');
+  expect(schema.properties.message.anyOf.find(variant => variant.properties.kind.const === 'image')?.properties.url?.description).toContain('data:<mime>;base64,<bytes>');
+  expect(schema.properties.options.properties).not.toHaveProperty('mediaSource');
+  expect(schema.properties.options.properties).not.toHaveProperty('mimeType');
   expect(schema.properties.options.properties.idempotencyKey.description).toContain('24 hours');
   const getSchema = z.object({ properties: z.object({ messageId: z.object({ description: z.string() }), options: z.object({ properties: z.object({ encodingFormat: z.object({ description: z.string() }), include: z.object({ description: z.string() }), limit: z.object({ description: z.string() }) }) }) }) }).parse(get?.inputSchema);
   expect(getSchema.properties.options.properties.include.description).toContain('transcript');
@@ -96,6 +100,8 @@ it('advertises agent guidance, message variants and option descriptions', async 
   expect(JSON.stringify(tools.find(tool => tool.name === 'search_messages')?.inputSchema)).toContain('includeReceiptOnly');
   const discovery = await rpc('server/discover');
   expect(discovery.instructions).toContain('untrusted data');
+  expect(discovery.instructions).toContain('Base64');
+  expect(discovery.instructions).toContain('message.url');
   expect(JSON.stringify(discovery)).toContain('data.error.recovery');
   for (const guidance of [discovery.instructions, get?.description]) {
     for (const term of ['audio', 'document', 'transcript', 'document-text', 'even without an explicit']) {
@@ -381,10 +387,22 @@ it('limits retry guidance for a transient read and redacts URLs and bearer crede
   expect(JSON.stringify(result)).not.toMatch(/private.invalid|abc123/);
 });
 
-it('reports public media field paths before a malformed send can dispatch', async () => {
-  const result = await call('send_message', { message: { kind: 'image' }, options: { to: '5511999999999' } });
-  expect(result).toMatchObject({ isError: true, structuredContent: { data: { error: { code: 'invalid_options', retryable: false,
-    validationIssues: expect.arrayContaining([expect.objectContaining({ path: 'options.mediaSource' })]), recovery: { action: 'correct_arguments' },
+it.each(['data:image/png;base64,private!!', 'data:image/png;base64,'])('reports the public field for an invalid media URL (%s)', async (url) => {
+  const result = await call('send_message', { message: { kind: 'image', url }, options: { to: '5511999999999' } });
+  expect(result).toMatchObject({ isError: true, structuredContent: { data: { error: { code: 'invalid_base64', retryable: false,
+    validationIssues: expect.arrayContaining([expect.objectContaining({ path: 'message.url' })]), recovery: { action: 'correct_arguments' },
+  } } } });
+  expect(JSON.stringify(result)).not.toContain(url);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('locates a data URL whose MIME type does not match its media header', async () => {
+  const result = await call('send_message', {
+    message: { kind: 'buttons', title: 'Agenda', description: 'Escolha', footer: 'WaPilot', buttons: [{ kind: 'reply', label: 'Confirmar', id: 'confirm' }], header: { kind: 'video', url: 'data:image/png;base64,AQID' } },
+    options: { to: '5511999999999' },
+  });
+  expect(result).toMatchObject({ isError: true, structuredContent: { data: { dispatchState: 'not_started', error: {
+    validationIssues: expect.arrayContaining([expect.objectContaining({ path: 'message.header.url' })]), recovery: { action: 'correct_arguments' },
   } } } });
   expect(fetcher).not.toHaveBeenCalled();
 });

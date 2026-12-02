@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { accessSync, constants } from 'node:fs';
 
 const root = resolve(import.meta.dirname, '..');
-const backend = join(root, '.scratch', 'evolution-go');
+const backend = resolve(process.env.WAPILOT_SEND_GO_ROOT ?? join(root, '.scratch', 'evolution-go'));
 function goExecutable() {
   if (process.env.WAPILOT_ACCEPTANCE_GO) return process.env.WAPILOT_ACCEPTANCE_GO;
   for (const directory of [...(process.env.PATH ?? '').split(delimiter), '/usr/local/go/bin']) {
@@ -51,14 +51,16 @@ export async function startSendAcceptanceBackend({ signal } = {}) {
       send: join(dependency, 'send.go'),
       upload: join(dependency, 'upload.go'),
       client: join(dependency, 'client.go'),
+      user: join(dependency, 'user.go'),
     };
     let send = await readFile(originals.send, 'utf8');
     send = inject(send, 'func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E.Message, extra ...SendRequestExtra) (resp SendResponse, err error) {', '\nif WapilotAcceptanceSend != nil { return WapilotAcceptanceSend(ctx, to, message, extra...) }\n');
     send += '\nvar WapilotAcceptanceSend func(context.Context, types.JID, *waE2E.Message, ...SendRequestExtra) (SendResponse, error)\nvar WapilotAcceptanceUpload func(context.Context, []byte, MediaType) (UploadResponse, error)\n';
     const upload = inject(await readFile(originals.upload, 'utf8'), 'func (cli *Client) Upload(ctx context.Context, plaintext []byte, appInfo MediaType) (resp UploadResponse, err error) {', '\nif WapilotAcceptanceUpload != nil { return WapilotAcceptanceUpload(ctx, plaintext, appInfo) }\n');
     const client = inject(await readFile(originals.client, 'utf8'), 'func (cli *Client) IsConnected() bool {', '\nif WapilotAcceptanceSend != nil { return true }\n');
+    const user = inject(await readFile(originals.user, 'utf8'), 'func (cli *Client) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {', '\nif WapilotAcceptanceSend != nil { return nil, nil }\n');
     const replace = {};
-    for (const [name, source] of Object.entries({ send, upload, client })) {
+    for (const [name, source] of Object.entries({ send, upload, client, user })) {
       const overlay = join(temporary, `${name}.go`);
       await writeFile(overlay, source);
       replace[originals[name]] = overlay;

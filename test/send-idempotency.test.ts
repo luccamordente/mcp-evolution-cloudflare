@@ -223,6 +223,22 @@ describe('send idempotency through MCP with real D1', () => {
     expect(records).toContain('SENT-1');
   });
 
+  it('deduplicates identical carousel media bytes and conflicts when the bytes change', async () => {
+    const callWithUrl = (imageUrl: string) => call('send_message', {
+      message: { kind: 'carousel', cards: [{ header: { imageUrl }, body: { text: 'Card' } }] },
+      options: { to: '5511999999999', idempotencyKey: 'carousel-media' },
+    });
+    const first = await callWithUrl('data:IMAGE/PNG;base64,dGVzdC1pbWFnZQ');
+    const repeated = await callWithUrl('data:image/png;base64,dGVzdC1pbWFnZQ==');
+    const changed = await callWithUrl('data:image/png;base64,dGVzdC1pbWFnZQAB');
+    expect(first.structuredContent.data.messageId).toBe('SENT-1');
+    expect(repeated.structuredContent).toEqual(first.structuredContent);
+    expect(changed.structuredContent.data.error.code).toBe('idempotency_conflict');
+    expect(sent).toBe(1);
+    const records = JSON.stringify((await local.db.prepare('SELECT * FROM send_operations').all()).results);
+    expect(records).not.toMatch(/data:image\/png|dGVzdC1pbWFnZQ/);
+  });
+
   it.each([
     ['text', { message: { kind: 'text', to: '5511999999999', text: 'Sem chave' } }],
     ['text', { message: { kind: 'text', to: '5511999999999', text: 'Resposta', replyTo: { messageId: 'SOURCE' } } }],

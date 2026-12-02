@@ -205,7 +205,7 @@ Exemplo:
 }
 ```
 
-`options` contém `to` obrigatório, `connectionId`, `idempotencyKey`, `replyTo`, `mentions`, `delayMs`, `customMessageId` e `formatJid`. Para mídia, `options.mediaSource` contém `{kind: "base64", dataBase64}` e `options.mimeType` contém o MIME. `message` contém somente campos específicos da variante, como `kind`, texto, legenda, nome de arquivo ou opções da enquete. O encaminhamento mantém sua `message.source: {conversationId, messageId}`. O validador continua recusando campos comuns incompatíveis com uma variante. A variante nativa `event` já publicada permanece disponível, com nome, início/fim com timezone explícito e localização opcional. Status usa `message.kind: text | image | video` e `options.to: "status"`; variantes `status_*` não são públicas.
+`options` contém `to` obrigatório, `connectionId`, `idempotencyKey`, `replyTo`, `mentions`, `delayMs`, `customMessageId` e `formatJid`. Para anexos e mídia no Status, `message.url` contém uma URL de dados no formato `data:<mime>;base64,<bytes>`. Figurinha e cabeçalhos de botões e carrosséis também aceitam URLs de dados em seus campos de mídia. `message` contém somente campos específicos da variante, como `kind`, texto, legenda, nome de arquivo ou opções da enquete. O encaminhamento mantém sua `message.source: {conversationId, messageId}`. O validador continua recusando campos comuns incompatíveis com uma variante. A variante nativa `event` já publicada permanece disponível, com nome, início/fim com timezone explícito e localização opcional. Status usa `message.kind: text | image | video` e `options.to: "status"`; variantes `status_*` não são públicas.
 
 A chave opaca reserva `(usuário, conexão, operação, chave)` no D1 por 24 horas. Argumentos iguais reaproveitam o resultado; argumentos diferentes conflitam. Estados pendentes ou desconhecidos impedem novo despacho. Não altere a chave nem repita automaticamente um envio não confirmado. A proteção não garante entrega exatamente uma vez. Nenhum texto ou arquivo de envio é arquivado no D1.
 
@@ -251,7 +251,7 @@ Uma falha de domínio, como anexo indisponível ou envio não confirmado, perman
 
 `recovery.action` indica a ação recomendada: `correct_arguments`, `select_connection`, `inspect_message`, `retry_read`, `reconcile_send`, `reauthorize`, `contact_operator` ou `stop`. `recovery.tool`, quando presente, indica uma ferramenta atual que pode ajudar; `recovery.steps` explica como montar a próxima chamada. `retryAfterMs` informa a espera mínima sugerida para uma leitura transitória. `retryable: true` não autoriza loops: a orientação é esperar e repetir a leitura uma vez. Não repita automaticamente transcrição, extração de PDF ou envios.
 
-Erros de validação tratados pelo handler acrescentam `validationIssues: [{path, code, message}]`, com caminhos públicos como `options.limit` e `options.mediaSource`. Erros de tipos ou de estrutura recusados antes do handler podem usar a resposta padrão de validação MCP. Nenhuma resposta devolve valores de credenciais ou corpos privados recebidos de serviços externos.
+Erros de validação tratados pelo handler acrescentam `validationIssues: [{path, code, message}]`, com caminhos públicos como `options.limit` e `message.url`. Erros de tipos ou de estrutura recusados antes do handler podem usar a resposta padrão de validação MCP. Nenhuma resposta devolve valores de credenciais ou corpos privados recebidos de serviços externos.
 
 Exemplo de recuperação (campos principais):
 

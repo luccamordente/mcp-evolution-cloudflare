@@ -64,7 +64,7 @@ export async function inviteUser(env: Env, email: string): Promise<[InvitationRe
 }
 
 export async function activateInvitedUser(env: Env, userId: string, clerkUserId: string): Promise<InvitationResult> {
-  const result = await activateClerkIdentity(env, clerkUserId, { userId }).catch(clerkFailure);
+  const result = await activateClerkIdentity(env, clerkUserId, userId).catch(clerkFailure);
   if (result.state !== 'active') throw conflict();
   return result;
 }

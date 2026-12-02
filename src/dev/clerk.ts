@@ -71,8 +71,7 @@ try {
   const input = parseEnv(await optionalFile(resolve(root, '.env.clerk')) ?? '');
   const adminEmail = input.CLERK_TEST_ADMIN_EMAIL?.trim().toLowerCase();
   if (!/^pk_test_[A-Za-z0-9+/=]+$/.test(input.CLERK_PUBLISHABLE_KEY ?? '') || !/^sk_test_[A-Za-z0-9_-]+$/.test(input.CLERK_SECRET_KEY ?? '') || !adminEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) throw new SetupError('Informe as chaves Clerk development e o e-mail de teste em .env.clerk.');
-  const activationBindings = ['CLERK_AUTO_ACTIVATION_FROM', 'CLERK_WEBHOOK_SIGNING_SECRET'] as const;
-  const supported = new Set(['CLERK_PUBLISHABLE_KEY', 'CLERK_SECRET_KEY', 'CLERK_TEST_ADMIN_EMAIL', ...activationBindings]);
+  const supported = new Set(['CLERK_PUBLISHABLE_KEY', 'CLERK_SECRET_KEY', 'CLERK_TEST_ADMIN_EMAIL', 'CLERK_WEBHOOK_SIGNING_SECRET']);
   if (Object.keys(input).some(name => !supported.has(name))) throw new SetupError('Use somente as variáveis documentadas em .env.clerk.example.');
   if (process.argv.slice(2).some(arg => arg !== '--prepare')) throw new SetupError('Use dev:clerk ou dev:clerk -- --prepare, sem opções adicionais do Wrangler.');
   const origin = process.argv.includes('--prepare') ? undefined : tailscaleOrigin();
@@ -99,7 +98,7 @@ try {
     CLERK_SECRET_KEY: input.CLERK_SECRET_KEY,
     TOKEN_ENCRYPTION_KEY: secrets.encryptionKey,
     CONSENT_SECRET: secrets.consentSecret,
-    ...Object.fromEntries(activationBindings.filter(name => input[name]).map(name => [name, input[name]])),
+    ...(input.CLERK_WEBHOOK_SIGNING_SECRET ? { CLERK_WEBHOOK_SIGNING_SECRET: input.CLERK_WEBHOOK_SIGNING_SECRET } : {}),
   };
   await writeFile(envPath, Object.entries(runtimeBindings).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join('\n') + '\n', { mode: 0o600 });
   process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = 'false';

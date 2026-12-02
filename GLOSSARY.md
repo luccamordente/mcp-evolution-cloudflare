@@ -84,9 +84,6 @@ Registro desativado no WaPilot, associado a um e-mail exato e com convite penden
 **Primeiro acesso**:
 Verificação iniciada pelo navegador após o cadastro ou login de uma pessoa com sessão válida e sem vínculo no WaPilot. Uma conta elegível recebe seu vínculo ativo e segue para o destino original.
 
-**Data de corte da ativação automática**:
-Limite inclusivo de criação da conta no serviço de identidade. Contas anteriores ao corte que ainda precisam de vínculo seguem para conferência administrativa.
-
 **Painel administrativo**:
 Superfície de leitura usada por administradores operacionais para observar o estado agregado do serviço. Não inclui criação de instâncias, revogação de autorizações ou alterações nas conexões.
 

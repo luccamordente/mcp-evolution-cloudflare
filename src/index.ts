@@ -14,7 +14,7 @@ import { authorizationListOptions, isValidAuthorizationId, listAuthorizations } 
 import { describeEventSubscriptions, eventPageCursor, getEventSubscription, isEventSubscriptionId, listEventSubscriptionDeliveries, listEventSubscriptions, stopEventSubscription } from './lib/event-subscriptions';
 import { activateInvitedUser, inviteUser, InvitationError } from './lib/invitations';
 import { z } from 'zod';
-import { activateClerkIdentity, automaticActivationCutoff, isClerkUserId, logClerkActivation } from './lib/clerk-activation';
+import { activateClerkIdentity, isClerkUserId, logClerkActivation } from './lib/clerk-activation';
 import { clerkWebhook } from './lib/clerk-webhook';
 import { serveAttachment } from './lib/attachments';
 
@@ -63,8 +63,7 @@ app.post('/admin/invitations/:userId/activate', async (c) => {
 
 app.post('/auth/first-access', async (c) => {
   c.header('Cache-Control', 'no-store');
-  const cutoff = automaticActivationCutoff(c.env);
-  if (cutoff === undefined) return c.json({ error: 'Sua conta aguarda ativação por um administrador do WaPilot.' }, 403);
+  if (c.env.ENVIRONMENT === 'local') return c.json({ error: 'Sua conta aguarda ativação por um administrador do WaPilot.' }, 403);
   try { assertBrowserMutation(c.req.raw, c.env); }
   catch (error) { return authResponse(error instanceof AuthError ? error : new AuthError(503, 'Não foi possível verificar a ação no WaPilot.')); }
 
@@ -72,7 +71,7 @@ app.post('/auth/first-access', async (c) => {
   if (session instanceof Response) return session;
   const respond = (response: Response) => appendAuthHeaders(response, session.headers);
   try {
-    const result = await activateClerkIdentity(c.env, session.clerkUserId, { cutoff });
+    const result = await activateClerkIdentity(c.env, session.clerkUserId);
     logClerkActivation('first_access', result.state);
     if (result.state === 'active') return respond(c.json({ returnTo: safeReturnPath(c.req.query('returnTo') ?? null, c.env) }));
     const error = result.state === 'unverified'

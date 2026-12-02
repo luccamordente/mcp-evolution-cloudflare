@@ -38,7 +38,7 @@ Antes de um futuro corte de Access, homologue login/convite incorporado, idioma,
 
 ## Ativação automática de acesso
 
-A entrega sobe desabilitada, sem migration adicional. Confirme Invite-only na instância correspondente antes de configurar o endpoint Clerk `POST /webhooks/clerk` para `user.created` e `user.updated`. Grave a chave de assinatura exclusiva desse endpoint em Workers Secrets como `CLERK_WEBHOOK_SIGNING_SECRET`. Configure `CLERK_AUTO_ACTIVATION_FROM` nas vars da versão autorizada com o corte UTC aprovado. O mesmo controle habilita o webhook e o primeiro acesso do navegador. Para desligar os dois, retire a variável de corte na próxima versão e mantenha o segredo enquanto o endpoint continuar cadastrado. O [procedimento Clerk](CLERK-OPERATIONS.md#habilitar-a-ativação-automática-de-acesso) descreve os testes, sinais operacionais e a reconciliação administrativa.
+A ativação automática funciona por padrão e usa o schema atual do D1. Confirme Invite-only na instância Clerk correspondente **antes de publicar**, pois o primeiro login já pode ativar uma conta assim que a revisão entrar em serviço. Configure o endpoint `POST /webhooks/clerk` para `user.created` e `user.updated` e grave a chave de assinatura exclusiva desse endpoint em Workers Secrets como `CLERK_WEBHOOK_SIGNING_SECRET`. Confira uma entrega assinada e o primeiro login com uma identidade autorizada. O [procedimento Clerk](CLERK-OPERATIONS.md#habilitar-a-ativação-automática-de-acesso) descreve a homologação, os sinais operacionais e o retorno à ativação manual.
 
 ## Convites e ativação administrativa
 

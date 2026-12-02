@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { clerkRuntime } from './helpers/clerk-session';
 
-const cutoff = '2026-11-20T12:00:00Z';
+const olderAccountCreatedAt = Date.parse('2025-01-01T00:00:00Z');
 const signingKey = Buffer.alloc(32, 7);
 const accounts = new Map<string, Record<string, unknown>>();
 let fixture: Awaited<ReturnType<typeof clerkRuntime>>;
@@ -12,7 +12,7 @@ let readBack: ((id: string) => Promise<Response | undefined>) | undefined;
 
 function account(id: string, email: string, options = {}) {
   accounts.set(id, {
-    id, object: 'user', banned: false, locked: false, created_at: Date.parse(cutoff),
+    id, object: 'user', banned: false, locked: false, created_at: olderAccountCreatedAt,
     primary_email_address_id: 'email_primary',
     email_addresses: [{ id: 'email_primary', object: 'email_address', linked_to: [], email_address: email, verification: { status: 'verified' } }],
     ...options,
@@ -31,8 +31,7 @@ beforeAll(async () => {
     const id = path.split('/').at(-1)!;
     return (await readBack?.(id)) ?? (accounts.has(id) ? Response.json(accounts.get(id)) : Response.json({ errors: [{ code: 'resource_not_found' }] }, { status: 404 }));
   }, {
-    CLERK_AUTO_ACTIVATION_FROM: cutoff,
-    ADMIN_EMAILS: 'operator@example.test,reconciler@example.test',
+    ADMIN_EMAILS: 'operator@example.test',
     CLERK_WEBHOOK_SIGNING_SECRET: 'whsec_' + signingKey.toString('base64'),
   });
 });
@@ -53,7 +52,7 @@ function rows(email: string) {
   return fixture.db.prepare('SELECT id, status, clerk_user_id, invite_pending_at FROM users WHERE email = ?').bind(email).all();
 }
 
-it('activates a direct Clerk registration from signed deliveries, using current Backend API data and one D1 identity', async () => {
+it('activates an older direct registration from signed deliveries without activation configuration', async () => {
   const id = 'user_direct', email = 'direct@example.test';
   account(id, 'Direct@Example.test');
   const { cookie } = await fixture.session(id);
@@ -79,7 +78,7 @@ async function firstAccessHeaders(id: string, page = '/connections') {
   return { cookie: cookie + '; ' + csrf, origin: 'https://mcp.invalid', 'x-wapilot-csrf': csrf!.split('=')[1] };
 }
 
-it('completes first access before webhook delivery, using only the session identity and a safe return', async () => {
+it('activates an older account at first access without a webhook, using only its session identity and a safe return', async () => {
   const id = 'user_firstaccess', email = 'first-access@example.test';
   account(id, email);
   account('user_impostor', 'impostor@example.test');
@@ -188,9 +187,6 @@ it('retries transient Clerk and D1 failures without exposing private diagnostics
 });
 
 it.each([
-  ['beforecutoff', { created_at: Date.parse(cutoff) - 1 }],
-  ['oldunverified', { created_at: Date.parse(cutoff) - 1, primary_email_address_id: null }],
-  ['missingdate', { created_at: undefined }],
   ['banned', { banned: true }],
   ['locked', { locked: true }],
   ['deprovisioned', { deprovisioned: true }],
@@ -249,17 +245,26 @@ it('rejects first access without matching origin, CSRF and a valid Clerk session
   expect((await rows(email)).results).toEqual([]);
 });
 
-it.each([undefined, '2026-11-31T12:00:00Z', '2099-01-01T00:00:00Z'])('disables both paths with cutoff %s', async value => {
-  const disabled = await clerkRuntime(async () => { throw new Error('Disabled activation contacted the Backend API'); }, {
-    ...(value === undefined ? {} : { CLERK_AUTO_ACTIVATION_FROM: value }),
+it('requires a signing secret for webhook delivery in an enabled Clerk environment', async () => {
+  const runtime = await clerkRuntime();
+  try {
+    const delivery = await webhook('user_missingsecret', 'user.updated', signingKey, {}, runtime);
+    expect(delivery.status).toBe(503);
+    expect(runtime.logs.join(' ')).toContain('"outcome":"signing_secret_unavailable"');
+  } finally { await runtime.runtime.dispose(); }
+});
+
+it('keeps Clerk activation separate from the synthetic local environment', async () => {
+  const local = await clerkRuntime(undefined, {
+    ENVIRONMENT: 'local',
     CLERK_WEBHOOK_SIGNING_SECRET: 'whsec_' + signingKey.toString('base64'),
   });
   try {
-    const delivery = await webhook('user_disabledfeature', 'user.updated', signingKey, {}, disabled);
+    const delivery = await webhook('user_syntheticprofile', 'user.updated', signingKey, {}, local);
     expect(delivery.status).toBe(204);
-    expect((await disabled.fetch('/auth/first-access', { method: 'POST' })).status).toBe(403);
-    expect(disabled.logs.join(' ')).toContain('"outcome":"disabled"');
-  } finally { await disabled.runtime.dispose(); }
+    expect((await local.fetch('/auth/first-access', { method: 'POST' })).status).toBe(403);
+    expect(local.logs.join(' ')).toContain('"outcome":"disabled"');
+  } finally { await local.runtime.dispose(); }
 });
 
 it('finishes Clerk handshake on navigation and requires the resulting session cookie for first access', async () => {
@@ -322,29 +327,6 @@ it('resumes an OAuth authorization after first access and still requires explici
   const consent = await fixture.fetch(returnTo, { headers: { cookie, accept: 'text/html' } });
   expect(consent.status).toBe(200);
   expect(await consent.text()).toContain('Permitir conexão');
-});
-
-it('keeps a pre-cutoff reservation for manual reconciliation and reuses its UUID', async () => {
-  const id = 'user_olderinvitation', email = 'older-invitation@example.test';
-  const uuid = 'c78d8506-e1b1-461e-ad30-57fc8a5e40bf';
-  account(id, email, { created_at: Date.parse(cutoff) - 1 });
-  await fixture.db.prepare("INSERT INTO users (id, email, status, clerk_user_id) VALUES ('bound-admin', 'reconciler@example.test', 'active', 'user_boundadmin')").run();
-  await fixture.db.prepare("INSERT INTO users (id, email, status, invite_pending_at) VALUES (?, ?, 'disabled', '2026-11-20')").bind(uuid, email).run();
-
-  expect((await webhook(id)).status).toBe(204);
-  const pending = await firstAccessHeaders(id);
-  expect((await fixture.fetch('/auth/first-access', { method: 'POST', headers: pending })).status).toBe(403);
-  expect((await rows(email)).results).toMatchObject([{ id: uuid, clerk_user_id: null, status: 'disabled' }]);
-
-  const session = await fixture.session('user_boundadmin');
-  const csrf = 'a'.repeat(43);
-  const response = await fixture.fetch('/admin/invitations/' + uuid + '/activate', {
-    method: 'POST', body: JSON.stringify({ clerkUserId: id }),
-    headers: { 'content-type': 'application/json', cookie: session.cookie + '; __Host-wapilot_csrf=' + csrf, origin: 'https://mcp.invalid', 'x-wapilot-csrf': csrf },
-  });
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ userId: uuid, state: 'active' });
-  expect((await rows(email)).results).toEqual([{ id: uuid, clerk_user_id: id, status: 'active', invite_pending_at: null }]);
 });
 
 it('uses the pending-state condition when cancellation lands between the D1 read and write', async () => {

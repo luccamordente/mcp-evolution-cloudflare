@@ -83,9 +83,9 @@ A busca depende da retenção de mensagens no Evolution Go, incluindo `DATABASE_
 
 ## Ativação automática de acesso
 
-`npx vitest run test/clerk-activation.test.ts` roda o Worker publicado no workerd, com migrations no D1 local, chaves de teste, Backend API simulado e assinaturas Svix verificadas pelo SDK Clerk. A suíte cobre ativação por webhook e primeiro acesso, verificação tardia, reserva, corte, bloqueios, handshake, CSRF e retorno ao consentimento. A fixture é descartável e funciona sem credenciais externas.
+`npx vitest run test/clerk-activation.test.ts` roda o Worker publicado no workerd, com migrations no D1 local, chaves de teste, Backend API simulado e assinaturas Svix verificadas pelo SDK Clerk. A suíte cobre ativação por webhook e primeiro acesso, verificação tardia, reserva, contas antigas elegíveis, bloqueios, handshake, CSRF e retorno ao consentimento. A fixture é descartável e funciona sem credenciais externas.
 
-Para homologar no perfil `dev:clerk`, confirme Invite-only na instância development. Adicione a data UTC `CLERK_AUTO_ACTIVATION_FROM` e o segredo do endpoint development `CLERK_WEBHOOK_SIGNING_SECRET` ao `.env.clerk` local, conforme o exemplo. A preparação copia esses valores opcionais para o `runtime.env` privado. O receptor `POST /webhooks/clerk` precisa de um endereço HTTPS que o Clerk consiga alcançar. Para testar a assinatura fora da tailnet, use um encaminhamento HTTPS autorizado que exponha somente esse POST ao Worker local. A sessão de primeiro acesso continua na origem privada configurada. Siga o [procedimento de habilitação e homologação](docs/CLERK-OPERATIONS.md#habilitar-a-ativação-automática-de-acesso).
+Para homologar no perfil `dev:clerk`, confirme Invite-only na instância development. O primeiro acesso funciona por padrão. Para receber entregas do Clerk, adicione o segredo do endpoint development `CLERK_WEBHOOK_SIGNING_SECRET` ao `.env.clerk` local, conforme o exemplo. A preparação copia o segredo para o `runtime.env` privado. O receptor `POST /webhooks/clerk` precisa de um endereço HTTPS que o Clerk consiga alcançar. Para testar a assinatura fora da tailnet, use um encaminhamento HTTPS autorizado que exponha somente esse POST ao Worker local. A sessão de primeiro acesso continua na origem privada configurada. Siga o [procedimento de habilitação e homologação](docs/CLERK-OPERATIONS.md#habilitar-a-ativação-automática-de-acesso).
 
 ## Clerk development na tailnet privada
 
@@ -94,7 +94,7 @@ Para homologar no perfil `dev:clerk`, confirme Invite-only na instância develop
 Cada desenvolvedor conecta a própria máquina à própria tailnet; o comando lê
 `Self.DNSName` de `tailscale status --json`, sem hostname compartilhado ou entrada
 de origem em `.env.clerk`. O perfil independente `wrangler.clerk-test.jsonc` usa
-`ENVIRONMENT=clerk-test`, com ativação automática desabilitada por padrão.
+`ENVIRONMENT=clerk-test`, com ativação automática para contas elegíveis.
 Não herda rotas de produção, AI, filas, Cron, serviços, DO ou Containers; Docker
 não é necessário. D1/KV têm IDs sintéticos e `remote:false`, e o runtime e o proxy
 são iniciados com bindings remotos desativados. O mock em `127.0.0.1:8794` aceita

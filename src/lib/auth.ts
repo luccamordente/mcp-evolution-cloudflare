@@ -4,7 +4,6 @@ import { AuthError } from './auth-error';
 import { bootstrapLocalUser } from './db';
 import { authScripts, authPage } from '../ui/auth';
 import { timingSafeEqual } from 'node:crypto';
-import { automaticActivationCutoff } from './clerk-activation';
 export { AuthError } from './auth-error';
 
 export function browserOrigin(env: Env): string {
@@ -143,7 +142,7 @@ export async function authenticateBrowserRequest(request: Request, env: Env): Pr
     responseHeaders = session.headers;
     const owner = await env.DB.prepare('SELECT id, email, status FROM users WHERE clerk_user_id = ?').bind(session.clerkUserId).first<{ id: string; email: string; status: string }>();
     if (!owner) {
-      if (pageNavigation(request) && automaticActivationCutoff(env) !== undefined) {
+      if (pageNavigation(request)) {
         const url = new URL(request.url);
         const csrf = browserCsrfCookie(request, env);
         if (csrf) responseHeaders.append('Set-Cookie', csrf);
@@ -151,7 +150,7 @@ export async function authenticateBrowserRequest(request: Request, env: Env): Pr
         const body = authPage('Acesso ao WaPilot', 'Estamos verificando se seu cadastro pode ser liberado.', scripts);
         return appendAuthHeaders(new Response(body, { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' } }), responseHeaders);
       }
-      throw new AuthError(403, 'Sua conta aguarda ativação por um administrador do WaPilot.');
+      throw new AuthError(403, 'Conclua o primeiro acesso pelo navegador do WaPilot.');
     }
     if (owner.status !== 'active') throw new AuthError(403, 'Esta conta não tem acesso ao WaPilot.');
     return { user: { id: owner.id, email: owner.email, claims: {} }, headers: responseHeaders };

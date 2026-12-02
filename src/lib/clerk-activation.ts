@@ -4,7 +4,6 @@ import type { Env } from '../types';
 import { DEFAULT_ADMIN_EMAILS, isAdminOperator } from './admin';
 
 type Activation = { userId: string; state: 'active' } | { state: 'ineligible' | 'unverified' };
-type ActivationPolicy = { userId: string } | { cutoff: number };
 type Account = { id: string; email: string; status: string; clerkUserId: string | null; pendingAt: string | null };
 
 const accountColumns = 'id, email, status, clerk_user_id AS clerkUserId, invite_pending_at AS pendingAt';
@@ -14,13 +13,6 @@ type ActivationOutcome = Activation['state'] | 'unavailable' | 'signing_secret_u
 
 export function logClerkActivation(source: 'webhook' | 'first_access', outcome: ActivationOutcome): void {
   console.log(JSON.stringify({ event: 'wapilot_clerk_activation', source, outcome }));
-}
-
-export function automaticActivationCutoff(env: Env): number | undefined {
-  const value = env.CLERK_AUTO_ACTIVATION_FROM;
-  if (env.ENVIRONMENT === 'local' || !value || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)) return;
-  const cutoff = Date.parse(value);
-  if (Number.isFinite(cutoff) && new Date(cutoff).toISOString() === value.replace('Z', '.000Z') && cutoff <= Date.now()) return cutoff;
 }
 
 export function isClerkUserId(value: unknown): value is string {
@@ -41,12 +33,12 @@ async function matchingAccounts(db: D1Database, email: string, clerkUserId: stri
   return results;
 }
 
-export async function activateClerkIdentity(env: Env, clerkUserId: string, policy: ActivationPolicy): Promise<Activation> {
+export async function activateClerkIdentity(env: Env, clerkUserId: string, reservedUserId?: string): Promise<Activation> {
   if (!isClerkUserId(clerkUserId)) return ineligible;
   const db = env.DB;
   let target: Account | null = null;
-  if ('userId' in policy) {
-    target = await db.prepare(`SELECT ${accountColumns} FROM users WHERE id = ?`).bind(policy.userId).first<Account>();
+  if (reservedUserId !== undefined) {
+    target = await db.prepare(`SELECT ${accountColumns} FROM users WHERE id = ?`).bind(reservedUserId).first<Account>();
     if (!target || !(isPending(target) || isActive(target, clerkUserId))) return ineligible;
   }
 
@@ -57,9 +49,8 @@ export async function activateClerkIdentity(env: Env, clerkUserId: string, polic
     throw error;
   });
   if (!user || user.id !== clerkUserId || ('deleted' in user && user.deleted === true) || user.banned !== false || user.locked || user.deprovisioned) return ineligible;
-  const eligibleByDate = !('cutoff' in policy) || (Number.isSafeInteger(user.createdAt) && user.createdAt >= policy.cutoff);
   const primary = user.primaryEmailAddressId && user.emailAddresses?.find(address => address.id === user.primaryEmailAddressId);
-  if (!primary) return eligibleByDate ? unverified : ineligible;
+  if (!primary) return unverified;
   const email = primary.emailAddress?.trim().toLowerCase();
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) || (target && target.email !== email)) return ineligible;
 
@@ -68,7 +59,7 @@ export async function activateClerkIdentity(env: Env, clerkUserId: string, polic
   if (matches.length > 1 || (owner && owner.email !== email) || (target && owner?.id !== target.id)) return ineligible;
   const verified = primary.verification?.status === 'verified';
   if (owner && isActive(owner, clerkUserId)) return verified ? { userId: owner.id, state: 'active' } : ineligible;
-  if (!eligibleByDate || isAdminOperator(email, env) || DEFAULT_ADMIN_EMAILS.some(operator => operator === email)) return ineligible;
+  if (isAdminOperator(email, env) || DEFAULT_ADMIN_EMAILS.some(operator => operator === email)) return ineligible;
   if (owner && (!isPending(owner) || (target && target.pendingAt !== owner.pendingAt))) return ineligible;
   if (!verified) return unverified;
 

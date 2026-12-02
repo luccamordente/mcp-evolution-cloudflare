@@ -43,6 +43,8 @@ Concentre mudanças de contrato em `src/lib/evolution.ts` e acrescente testes mo
 
 Use os e-mails operacionais configurados no projeto (`luccamordente@gmail.com` e `heitorsalazar@gmail.com`) somente através da autenticação existente. Segredos pertencem a Workers Secrets (`TOKEN_ENCRYPTION_KEY`, `CONSENT_SECRET`, `CLERK_SECRET_KEY` e, quando exigido pelo deployment, `EVOLUTION_GLOBAL_API_KEY`). A publishable key é pública; chaves/IDs de usuário devem corresponder à instância Clerk do D1. Secrets Access só participam do corte/retorno autorizado. A URL do Evolution está em `EVOLUTION_BASE_URL`; não copie seus valores para commits, logs, URLs, HTML, respostas MCP ou documentação.
 
+O grupo de WhatsApp **WaPilot** está autorizado para testes, incluindo envio de mensagens e mídia sintéticas. Confirme o grupo e a conexão com a autenticação existente antes de enviar. A autorização se aplica somente a esse grupo.
+
 ## Desenvolvimento e validação
 
 Use Node 22+:
@@ -61,7 +63,7 @@ Comece cada tarefa com `git status --short --branch` e `git diff`. Preserve alte
 ## Decisões registradas nas conversas deste projeto
 
 - A implementação publicada escolheu `@modelcontextprotocol/server` 2.3.1, `@cloudflare/workers-oauth-provider` 1.2.3, Hono, `jose` e Zod; as versões fixadas no `package-lock.json` são a fonte de verdade.
-- O repositório remoto é `https://github.com/luccamordente/mcp-evolution-cloudflare` e o Worker é `mcp-evolution-cloudflare`; confirme o estado atual com GitHub/Wrangler antes de assumir que um deploy automático no `main` está ativo. A conversa que tentou configurar Workers Builds ainda não forneceu uma confirmação final.
+- O repositório remoto é `https://github.com/luccamordente/mcp-evolution-cloudflare` e o Worker é `mcp-evolution-cloudflare`; um push em `main` aciona a publicação. Trate merge ou push nessa branch como publicação e valide os pré-requisitos de deploy antes de executá-lo.
 - O diagnóstico de log encontrou o MCP respondendo 200/400/401/405/204 e falhas 502 no provisionamento; chamadas de contatos chegaram a 503 transitório. A correção adotada foi retry limitado para GET e auditoria sanitizada. Reproduza e valide novamente antes de ampliar retries ou repetir writes.
 - O provisionamento de Lucca e Heitor foi implementado para usar chave global na criação, token por instância no cadastro e webhook por conexão. IDs, tokens, QR e supostos testes daquela sessão são dados operacionais; faça read-back atual antes de reutilizá-los.
 

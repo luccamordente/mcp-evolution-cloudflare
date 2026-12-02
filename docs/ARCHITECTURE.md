@@ -303,11 +303,13 @@ A migration `0013_connection_last_connected_at.sql` acrescenta um horário UTC o
 
 ## Destinos de webhook para clientes sem MCP Events
 
-A ferramenta `manage_webhook_subscription` cadastra um destino HTTPS para uma conversa por MCP HTTP autenticado. A migration `0016_managed_webhook_credentials.sql` acrescenta o modo de entrega e o estado de ativação independentes das credenciais. O Worker confere a versão do destino, o grant, o titular e a conexão antes de enviar. Encerramento, revogação conhecida e expiração removem credenciais e reservas de chaves.
+A ferramenta `manage_webhook_subscription` cadastra um destino HTTPS para uma ou mais conversas da mesma conexão por MCP HTTP autenticado. A migration `0016_managed_webhook_credentials.sql` acrescenta o modo de entrega e o estado de ativação independentes das credenciais. O Worker confere a versão do destino, o grant, o titular e a conexão antes de enviar. Encerramento, revogação conhecida e expiração removem credenciais e reservas de chaves.
 
 Cada chave omitida é conservada ou gerada se ausente. Um valor `null` remove a credencial e seus cabeçalhos. O destino que usa assinatura recebe cabeçalhos Standard Webhooks v1. O D1 reserva a impressão digital de cada chave de assinatura durante o uso e durante os cinco minutos de sobreposição de rotação. O sender mantém as verificações de host, caminho, DNS, TLS e redirecionamento em todos os modos.
 
 O ingresso seleciona `Message` e `SendMessage` autenticados para o destino gerenciado e deduplica por conexão e ID de mensagem. O corpo gerenciado inclui direção e texto ou legenda integral. O payload de MCP Events nativo continua com a prévia. Somente entregas autorizadas armazenam conteúdo pendente. O limite de 256 KiB, a janela de uma hora para conteúdo e as 24 horas para metadados continuam valendo. O histórico continua vindo do provedor.
+
+O destino guarda a lista de conversas e a assinatura guarda o filtro canônico. O ingresso confere a lista de conversas, as palavras-chave no texto ou na legenda e as menções estruturadas antes de criar a entrega. Cada lista informada exige pelo menos uma correspondência. Os filtros de conteúdo se aplicam aos dois sentidos. O campo de conversa singular da assinatura continua atendendo ao seletor dos eventos nativos e à restrição de integridade do D1.
 
 Use `ttlMs: null` para vigência sem expiração. A ferramenta retorna `refreshBefore: null` e a API do painel retorna `expiresAt: null`. O destino continua sujeito à validade da autorização. O Worker grava a expiração conhecida do grant e limpa credenciais quando ela vence. Uma revogação externa sem aviso local é constatada na próxima verificação da autorização durante uma entrega ou seleção correspondente.
 

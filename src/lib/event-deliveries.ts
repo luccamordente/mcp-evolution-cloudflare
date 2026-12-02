@@ -5,9 +5,16 @@ import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
+import { matchesManagedWebhookFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 type Subscription = {id:string; user_id:string; provider_user_id:string; grant_id:string; client_id:string; resource:string; connection_id:string; activated_at:number; expires_at:number; state:string; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null; callback_url:string; destination_id:string|null};
+type DeliveryCandidate = Subscription & {
+  delivery_mode: 'native' | 'legacy' | 'managed';
+  destination_version: number | null;
+  arguments_json: string;
+  conversation_ids: string | null;
+};
 type Delivery = {id:string; subscription_id:string; event_id:string; body:string; deadline_at:number; lease_until:number; attempts:number};
 type RoutineDestination = {
   url: string;
@@ -66,6 +73,7 @@ function notification(connectionId:string, item:Record<string,unknown>) {
     direction: meta.fromMe ? 'outbound' as const : 'inbound' as const,
     previewEligible: !meta.fromMe && (format === 'text/plain' ? hasText : previewFormat.test(format)),
     content: typeof body.text === 'string' ? body.text : '',
+    mentions: Array.isArray(meta.mentions) ? meta.mentions.filter(value => text(value, 200)) : undefined,
     attachments,
     data: { connectionId, conversationId: meta.chat, messageId: item.id, author, timestamp: new Date(at).toISOString(), type: format },
   };
@@ -97,7 +105,7 @@ function managedMessageData(item: Record<string, unknown>, message: MessageNotif
     senderAlt: text(meta.senderAlt, 200) && directChat.test(meta.senderAlt) ? meta.senderAlt : undefined,
     recipientAlt: text(meta.recipientAlt, 200) && directChat.test(meta.recipientAlt) ? meta.recipientAlt : undefined,
     quotedId: quote,
-    mentions: Array.isArray(meta.mentions) ? meta.mentions.filter(value => text(value, 200)) : undefined,
+    mentions: message.mentions,
     source: eventName === 'SendMessage' ? 'api' : undefined,
     media: message.attachments[0],
     attachments: message.attachments.length > 1 ? message.attachments : undefined,
@@ -146,16 +154,32 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const occurred=Date.parse(data.timestamp);
     if (await env.DB.prepare('SELECT id FROM event_sources WHERE connection_id = ? AND message_id = ? AND expires_at > ?').bind(connection.id,data.messageId,now).first()) continue;
     const conversations=conversationIds(item,data.conversationId,own);
+    const placeholders = conversations.map(() => '?').join(',');
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
-      d.version AS destination_version FROM event_subscriptions s ${destinationJoin}
+      d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
       ${message.previewEligible ? '' : "AND d.delivery_mode = 'managed'"}
-      AND ${readyCallback} AND (s.conversation_id IS NULL OR s.conversation_id IN (${conversations.map(()=>'?').join(',')}))`)
-      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations)
-      .all<Subscription & { delivery_mode: 'native' | 'legacy' | 'managed'; destination_version: number | null }>();
+      AND ${readyCallback} AND (
+        (s.destination_id IS NULL AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
+        OR (s.destination_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM json_each(CASE WHEN json_valid(d.conversation_ids) THEN d.conversation_ids ELSE '[]' END) c
+          WHERE c.type = 'text' AND c.value IN (${placeholders})
+        ))
+      )`)
+      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations,...conversations)
+      .all<DeliveryCandidate>();
     const selected: typeof candidates.results = [];
     // An unavailable Provider must fail ingress before reserving the source marker.
     for (const row of candidates.results) {
+      if (row.destination_id !== null) {
+        const filter = readManagedWebhookFilter(row.arguments_json);
+        if (!filter || !matchesManagedWebhookFilter(filter, {
+          connectionId: connection.id,
+          conversationIds: conversations,
+          text: message.content,
+          mentions: message.mentions,
+        })) continue;
+      }
       if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
       else if (row.delivery_mode === 'managed') {
         await env.DB.prepare(`UPDATE webhook_destinations SET delivery_enabled = 0, version = version + 1
@@ -184,9 +208,10 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
         JOIN users u ON u.id = s.user_id JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = u.id ${destinationJoin}
         WHERE source.id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ? AND u.status = 'active'
         AND COALESCE(d.delivery_mode, 'native') = ? AND ${readyCallback}
+        AND (s.destination_id IS NULL OR (s.arguments_json = ? AND d.conversation_ids = ?))
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
         .bind(crypto.randomUUID(),source,sub.id,eventId,body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
-          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,now));
+          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,sub.arguments_json,sub.conversation_ids,now));
     }
     await env.DB.batch(statements);
     const selectedAt = Date.now();

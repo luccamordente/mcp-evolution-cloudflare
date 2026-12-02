@@ -1,11 +1,6 @@
 import { z } from 'zod';
 import type { Env } from '../types';
 
-export function canonicalWebhookConversation(value: string): string {
-  const id = value.trim();
-  return /^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(id)?.[1] ?? id;
-}
-
 export function isNativeWebhookClient(env: Env, clientId: string): boolean {
   const configured = env.WEBHOOK_NATIVE_CLIENT_IDS;
   if (!configured) return false;

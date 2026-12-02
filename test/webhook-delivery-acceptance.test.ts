@@ -28,7 +28,7 @@ async function watch() {
   const url = `https://${host}/automations/webhook/${crypto.randomUUID()}`;
   const call = async (args: Record<string, unknown>) => (await fixture.rpc(owner.accessToken, 'tools/call',
     { name: tool, arguments: args }, { 'Mcp-Name': tool })).body;
-  const filter = { connectionId, conversationId };
+  const filter = { connectionId, conversationIds: [conversationId] };
   const subscription = await call({ operation: 'subscribe', url, senderKey: key, filter });
   expect(subscription).toMatchObject({ result: { structuredContent: { data: { subscriptionId: expect.stringMatching(/^sub_/) } } } });
   const subscriptionId: string = subscription.result.structuredContent.data.subscriptionId;

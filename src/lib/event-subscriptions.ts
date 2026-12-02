@@ -1,5 +1,6 @@
 import type { GrantSummary, OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { authorizationClientName } from './authorizations';
+import { readManagedWebhookFilter } from './managed-webhook-filter';
 import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
@@ -14,13 +15,14 @@ export function subscriptionExpiryDate(expiresAt: number): string | null {
 type Cursor = { time: number; id: string };
 type Scope = { userId: string; connectionId: string };
 type SubscriptionDelivery =
-  | { deliveryKind: 'signed'; callbackUrl: string }
-  | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null };
+  | { deliveryKind: 'signed'; callbackUrl: string; conversationId: string | null }
+  | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null; conversationIds: string[] };
 type SubscriptionRecord = EventPrincipal & {
   id: string;
   connectionId: string;
   eventName: 'message.received';
   conversationId: string | null;
+  argumentsJson: string;
   callbackUrl: string;
   deliveryKind: SubscriptionDelivery['deliveryKind'];
   destinationLabel: string | null;
@@ -105,7 +107,7 @@ const subscriptionProjection = `s.id, s.user_id AS userId, s.connection_id AS co
   CASE WHEN s.destination_id IS NULL THEN 'signed' ELSE 'webhook' END AS deliveryKind,
   d.label AS destinationLabel, d.hostname AS destinationHostname,
   s.provider_user_id AS providerUserId, s.grant_id AS grantId, s.client_id AS clientId, s.resource, s.event_name AS eventName,
-  s.conversation_id AS conversationId, s.activated_at AS activatedAt, s.expires_at AS expiresAt, s.state`;
+  s.conversation_id AS conversationId, s.arguments_json AS argumentsJson, s.activated_at AS activatedAt, s.expires_at AS expiresAt, s.state`;
 const ownerJoins = `JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = s.user_id
   JOIN users u ON u.id = s.user_id AND u.status = 'active'`;
 const subscriptionJoins = `${ownerJoins} LEFT JOIN webhook_destinations d ON d.id = s.destination_id AND d.user_id = s.user_id AND d.connection_id = s.connection_id AND d.grant_id = s.grant_id`;
@@ -145,13 +147,17 @@ export async function describeEventSubscriptions(rows: SubscriptionRecord[], oau
     const authorization = state !== 'active' ? undefined : grants === undefined ? 'unavailable'
       : grant && matchesEventGrant(grant, row, now) ? 'valid' : 'inactive';
     const delivery: SubscriptionDelivery = row.deliveryKind === 'webhook'
-      ? { deliveryKind: 'webhook', destination: row.destinationLabel && row.destinationHostname
-        ? { label: row.destinationLabel, hostname: row.destinationHostname } : null }
-      : { deliveryKind: 'signed', callbackUrl: row.callbackUrl };
+      ? {
+        deliveryKind: 'webhook',
+        destination: row.destinationLabel && row.destinationHostname
+          ? { label: row.destinationLabel, hostname: row.destinationHostname } : null,
+        conversationIds: readManagedWebhookFilter(row.argumentsJson)?.conversationIds ?? [],
+      }
+      : { deliveryKind: 'signed', callbackUrl: row.callbackUrl, conversationId: row.conversationId };
     return {
       id: row.id, appName: clients.get(row.clientId) ?? 'Aplicativo não identificado', authorizationId: row.grantId,
       ...delivery,
-      eventName: row.eventName, conversationId: row.conversationId,
+      eventName: row.eventName,
       activatedAt: new Date(row.activatedAt).toISOString(),
       ...(state === 'active' ? { expiresAt: subscriptionExpiryDate(row.expiresAt) } : { endedAt: new Date(row.expiresAt).toISOString() }),
       state, authorization,

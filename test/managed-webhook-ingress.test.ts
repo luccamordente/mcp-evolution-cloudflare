@@ -27,8 +27,11 @@ afterAll(async () => {
   await fixture?.runtime.dispose();
 });
 
-async function watch(conversationId: string, includeNative = false,
+type Filter = { conversationIds: string[]; keywords?: string[]; mentions?: string[] };
+
+async function watch(scope: string | Filter, includeNative = false,
   keys: { signingKey: string | null; senderKey: string | null } = { signingKey: null, senderKey: null }) {
+  const filter = typeof scope === 'string' ? { conversationIds: [scope] } : scope;
   const email = `managed-ingress-${crypto.randomUUID()}@example.test`;
   const owner = await fixture.issue({ email });
   const connectionId = owner.connections[0];
@@ -39,7 +42,7 @@ async function watch(conversationId: string, includeNative = false,
       operation: 'subscribe',
       url: `https://${host}/automations/webhook/${crypto.randomUUID()}`,
       ...keys,
-      filter: { connectionId, conversationId },
+      filter: { connectionId, ...filter },
     },
   }, { 'Mcp-Name': tool });
   expect(registration.body).toMatchObject({
@@ -50,13 +53,13 @@ async function watch(conversationId: string, includeNative = false,
   if (includeNative) {
     const native = await fixture.rpc(owner.accessToken, 'events/subscribe', {
       name: 'message.received',
-      arguments: { connectionId, conversationId },
+      arguments: { connectionId, conversationId: filter.conversationIds[0] },
       delivery: { mode: 'webhook', url: 'https://native-ingress.example.test/events', secret: nativeSecret },
     });
     expect(native.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
     nativeId = native.body.result.id;
   }
-  return { hook, connectionId, managedId, nativeId, userId: owner.userId, grantId: owner.grantId, email };
+  return { hook, connectionId, otherConnectionId: owner.connections[1], managedId, nativeId, userId: owner.userId, grantId: owner.grantId, email };
 }
 
 async function receive(
@@ -102,6 +105,79 @@ function delivery(subscriptionId: string | undefined, messageId: string) {
     WHERE d.subscription_id = ? AND s.message_id = ?`).bind(subscriptionId ?? null, messageId)
     .first<{ body: string | null; state: string; result_code: string | null }>();
 }
+
+it('delivers either conversation only when the supplied keyword and mention lists match', async () => {
+  const phone = '5511777777777';
+  const scoped = await watch({ conversationIds: [group, senderAlt], keywords: ['invoice', 'café+'], mentions: [phone, participant] });
+  const matched = { content: { text: 'Your INVOICE' }, meta: { mentions: [participant] } };
+
+  for (const fromMe of [false, true]) {
+    const direction = fromMe ? 'outbound' : 'inbound';
+    const cases = [
+      { id: 'wrong-conversation', options: { ...matched, chat: '1234@g.us' } },
+      { id: 'wrong-keyword', options: { ...matched, content: { text: 'CAFE+' } } },
+      { id: 'literal-mention', options: { ...matched, content: { text: 'INVOICE @bot' }, meta: { quotedId: 'a-mention-in-a-quote' } } },
+      { id: 'wrong-mention', options: { ...matched, meta: { mentions: ['999999@lid'] } } },
+      { id: 'missing-punctuation', options: { ...matched, content: { text: 'café' } } },
+      { id: 'textless-attachment', options: { ...matched, format: 'audio/ogg', content: { media: { fileSize: 42 } } } },
+    ];
+    for (const { id, options } of cases) {
+      const messageId = `${direction}-${id}`;
+      expect(await receive(scoped.hook, messageId, { ...options, fromMe }), messageId).toEqual([]);
+      expect(await delivery(scoped.managedId, messageId), messageId).toBeNull();
+    }
+  }
+
+  const caption = '🌱'.repeat(2005) + ' CAFE\u0301+';
+  const first = await receive(scoped.hook, 'matching-caption', {
+    format: 'application/pdf',
+    content: { text: caption, media: { fileSize: 20 } },
+    meta: { mentions: [`${phone}@s.whatsapp.net`] },
+  });
+  const api = await receive(scoped.hook, 'matching-api', {
+    ...matched, event: 'SendMessage', fromMe: true, chat: participant,
+    meta: { ...matched.meta, recipientAlt: senderAlt },
+  });
+  expect(first).toHaveLength(1);
+  expect(api).toHaveLength(1);
+  expect(await receive(scoped.hook, 'matching-api', {
+    ...matched, fromMe: true, chat: participant, meta: { ...matched.meta, recipientAlt: senderAlt },
+  })).toEqual([]);
+
+  const foreign = await fixture.issue({ email: 'managed-ingress-filter-foreign@example.test' });
+  const foreignHook = await fixture.webhook(foreign.connections[0]);
+  expect(await receive(foreignHook, 'matching-other-owner', matched)).toEqual([]);
+  expect(await receive(await fixture.webhook(scoped.otherConnectionId), 'matching-other-connection', matched)).toEqual([]);
+
+  const firstCallback = callbacks.length;
+  await fixture.queue([...first, ...api]);
+  expect(callbacks.slice(firstCallback).map(callback => JSON.parse(callback.body))).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'message.received', data: expect.objectContaining({ messageId: 'matching-caption', text: caption }) }),
+    expect.objectContaining({ name: 'message.sent', data: expect.objectContaining({ messageId: 'matching-api', direction: 'outbound' }) }),
+  ]));
+  expect(callbacks).toHaveLength(firstCallback + 2);
+  expect(await delivery(scoped.managedId, 'matching-caption')).toMatchObject({ body: null, state: 'accepted' });
+  expect(await delivery(scoped.managedId, 'matching-api')).toMatchObject({ body: null, state: 'accepted' });
+});
+
+it('keeps native delivery independent of a managed keyword filter', async () => {
+  const { hook, managedId, nativeId } = await watch({ conversationIds: [group], keywords: ['@bot'] }, true);
+  const jobs = await receive(hook, 'native-only');
+  expect(jobs).toHaveLength(1);
+  expect(await delivery(managedId, 'native-only')).toBeNull();
+  expect(JSON.parse((await delivery(nativeId, 'native-only'))?.body ?? '{}')).toMatchObject({
+    name: 'message.received', data: { preview: 'Olá 👋' },
+  });
+  expect(await receive(hook, 'managed-and-native', { content: { text: 'Olá @BOT' } })).toHaveLength(2);
+  expect(await delivery(managedId, 'managed-and-native')).toMatchObject({ state: 'pending' });
+});
+
+it('matches mention-only subscriptions against structured mention metadata', async () => {
+  const { hook, managedId } = await watch({ conversationIds: [group], mentions: [participant] });
+  expect(await receive(hook, 'author-not-mention')).toEqual([]);
+  expect(await delivery(managedId, 'author-not-mention')).toBeNull();
+  expect(await receive(hook, 'actual-mention', { meta: { mentions: [participant] } })).toHaveLength(1);
+});
 
 it('keeps group author aliases separate and sends full text only to the managed subscription', async () => {
   const { hook, connectionId, managedId, nativeId } = await watch(group, true);
@@ -173,6 +249,7 @@ it('retains an oversized managed failure without storing or queuing the full bod
 
 it('matches the recipient alias on an own direct message without matching the sender alias', async () => {
   const { hook } = await watch(senderAlt);
+  expect(await receive(hook, 'verified-inbound-sender-alias', { chat: participant })).toHaveLength(1);
   expect(await receive(hook, 'sender-alias', { chat: participant, fromMe: true })).toHaveLength(0);
   expect(await receive(hook, 'recipient-alias', {
     chat: participant,

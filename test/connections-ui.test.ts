@@ -305,7 +305,7 @@ it('shows subscription details and delivery results for the selected connection'
     appName: 'Fixture alerts',
     deliveryKind: 'webhook',
     destination: null,
-    conversationId: '120000000000000001@g.us',
+    conversationIds: ['120000000000000001@g.us', '5511999999999'],
     authorization: 'unavailable',
     expiresAt: null,
   };
@@ -345,7 +345,7 @@ it('shows subscription details and delivery results for the selected connection'
     expect(summary.querySelector('.subscription-timing strong')?.textContent).toBe('Expira amanhã');
     expect(summary.querySelector('time')?.dateTime).toBe(item.expiresAt);
     expect(summary.textContent).not.toContain(item.callbackUrl);
-    expect(filteredRow.querySelector('summary')?.textContent).toContain('Uma conversa específica');
+    expect(filteredRow.querySelector('summary')?.textContent).toContain('2 conversas');
     expect(filteredRow.querySelector('.subscription-status.is-warning')?.textContent).toBe('Autorização não verificada');
     expect(filteredRow.querySelector('.subscription-timing')?.textContent).toBe('Sem expiração');
     expect(fetcher.mock.calls.some(([path]) => path === subscriptionPath + '/' + item.id)).toBe(false);
@@ -355,6 +355,9 @@ it('shows subscription details and delivery results for the selected connection'
     await vi.waitFor(() => expect(row.querySelector('.subscription-deliveries')?.textContent).toContain('Resposta HTTP 410'));
     await vi.waitFor(() => expect(filteredRow.textContent).toContain('Nenhuma entrega registrada nas últimas 24 horas.'));
     expect(filteredRow.querySelector('.subscription-facts')?.textContent).toContain('Webhook');
+    for (const conversationId of filtered.conversationIds) {
+      expect(filteredRow.querySelector('.subscription-facts')?.textContent).toContain(conversationId);
+    }
     expect(filteredRow.querySelector('.subscription-url')?.textContent).toBe('Destino indisponível');
     expect(filteredRow.querySelector('[data-latest-webhook-delivery]')?.textContent).toBe('Nenhuma entrega recente');
     expect(row.open).toBe(true);
@@ -363,7 +366,6 @@ it('shows subscription details and delivery results for the selected connection'
     expect(row.querySelector('.subscription-facts')?.textContent).toContain(item.authorizationId);
     expect(row.querySelector('.subscription-url')?.textContent).toBe(item.callbackUrl);
     expect(row.querySelector('.subscription-url a')).toBeNull();
-    expect(filteredRow.querySelector('.subscription-facts')?.textContent).toContain(filtered.conversationId);
     expect(dom.window.getComputedStyle(row.querySelector('[data-load-deliveries]')!).display).toBe('none');
 
     const dialog = section.querySelector('dialog')!;
@@ -388,7 +390,7 @@ it('uses the expanded webhook subscription activity for the latest delivery and 
   const item = {
     id: 'sub_' + 'c'.repeat(64), appName: 'Fixture webhook', deliveryKind: 'webhook',
     destination: { label: 'Webhook', hostname: 'routine.example.test' },
-    eventName: 'message.received', conversationId: '120000000000000001@g.us', state: 'active',
+    eventName: 'message.received', conversationIds: ['120000000000000001@g.us'], state: 'active',
     authorization: 'valid', authorizationId: 'grant-reference',
     activatedAt: '2026-11-23T13:00:00Z', expiresAt: '2026-11-30T13:00:00Z',
   };

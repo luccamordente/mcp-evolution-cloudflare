@@ -417,3 +417,9 @@ Aplique `0016_managed_webhook_credentials.sql` antes de colocar a nova revisão 
 Durante o canário, configure `WEBHOOK_MANAGED_CANARY_GRANT_ID` para o grant autorizado a usar o novo contrato. Renove a assinatura de teste com a URL, conversa e credencial esperadas pelo destino. Os demais cadastros legados conservam seu modo. Depois de verificados os casos do grupo e a execução na rotina real, remova a restrição do canário e converta os demais destinos por renovação. Atualize a descrição publicada do serviço e recarregue o catálogo no cliente para conferir os argumentos opcionais.
 
 O campo operacional `retry_safe` começa desativado. Habilite-o para um destino somente após comprovar que o receptor deduplica antes de executar efeitos. Valide com uma repetição do mesmo `eventId` no modo de credenciais escolhido para o destino. Após encerramento, uma nova ativação volta ao padrão conservador.
+
+### Filtros com várias conversas
+
+Aplique `0018_managed_webhook_filters.sql` no D1 antes de publicar. A migration converte o filtro armazenado das assinaturas criadas pela ferramenta para `conversationIds`. Ela preserva IDs, autorizações, chaves, estado e prazos. Os registros de MCP Events nativo preservam o formato de entrada da própria API.
+
+Após a troca de versão, confira se todas as assinaturas com destino gerenciado têm `conversationIds` no filtro salvo. Se a versão anterior criou ou renovou registros durante o corte, reaplique o SQL idempotente da migration. Atualize o catálogo do cliente e confira um caso aceito e um caso filtrado no receptor controlado. Antes de voltar a uma versão que lê somente a conversa singular, encerre as assinaturas que usam mais de uma conversa ou filtros de conteúdo. Consulte os [testes de aceitação](plans/MANAGED-WEBHOOK-FILTERS.md#acceptance-tests).

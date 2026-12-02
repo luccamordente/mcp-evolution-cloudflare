@@ -1,7 +1,7 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { Webhook, WebhookVerificationError } from 'standardwebhooks';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { decryptToken } from '../src/lib/crypto';
+import { decryptToken, encryptToken } from '../src/lib/crypto';
 import { eventRuntime } from './helpers/mcp-events-runtime';
 
 const name = 'manage_webhook_subscription';
@@ -25,15 +25,16 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.runtime.dispose(); });
 
 async function subscription(runtime = fixture) {
-  const owner = await runtime.issue({ email: crypto.randomUUID() + '@example.test' });
+  const email = crypto.randomUUID() + '@example.test';
+  const owner = await runtime.issue({ email });
   const connectionId = owner.connections[0];
   const hook = await runtime.webhook(connectionId);
   const url = 'https://' + host + '/automations/webhook/' + crypto.randomUUID();
   return {
-    owner,
+    owner, email, url, connectionId,
     async subscribe(keys: { signingKey?: string | null; senderKey?: string | null } = {}, ttlMs: number | null = null) {
       const { body } = await runtime.rpc(owner.accessToken, 'tools/call', {
-        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationId }, ttlMs, ...keys },
+        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: [conversationId] }, ttlMs, ...keys },
       }, { 'Mcp-Name': name });
       return body.result;
     },
@@ -79,6 +80,104 @@ it('signs exact callback bytes with the supplied key and attaches the configured
 
 const encryptionKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 type DeliveryRequest = { key?: string; body: string; headers?: Record<string, string> };
+
+it('migrates preexisting destination filters in place and renews the old singleton ID', async () => {
+  const through = '0017_product_feedback.sql';
+  const migration = '0018_managed_webhook_filters.sql';
+  const sent: DeliveryRequest[] = [];
+  const runtime = await eventRuntime(async request => {
+    const delivery = await request.json<DeliveryRequest>();
+    const body = JSON.parse(delivery.body);
+    if (body.type === 'verification') {
+      return Response.json({ status: 200, body: JSON.stringify({ challenge: body.challenge }) });
+    }
+    sent.push(delivery);
+    return Response.json({ status: 200, body: '' });
+  }, through, { WEBHOOK_ROUTINE_HOST: host });
+  try {
+    const { email, url, connectionId, owner, subscribe, emit } = await subscription(runtime);
+    const oldFilter = { connectionId, conversationId };
+    const newFilter = { connectionId, conversationIds: [conversationId] };
+    const principal = {
+      userId: owner.userId, providerUserId: encodeURIComponent(email), grantId: owner.grantId,
+      clientId: owner.clientId, resource: 'https://mcp.invalid/mcp',
+    };
+    const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const principalKey = digest(principal);
+    const expiresAt = Date.now() + 86_400_000;
+    const activatedAt = Date.now() - 60_000;
+    const encryptedBearer = await encryptToken(senderKey, encryptionKey);
+    const encryptedSigningKey = await encryptToken(signingKey, encryptionKey);
+    const signingHash = createHash('sha256').update(signingKey).digest('hex');
+    const oldRows = [
+      { url, mode: 'managed', state: 'active', bearer: encryptedBearer, signing: encryptedSigningKey, hash: signingHash },
+      { url: `${url}-old-stop`, mode: 'legacy', state: 'cancelled', bearer: null, signing: null, hash: null },
+    ];
+    const seededIds: string[] = [];
+    for (const row of oldRows) {
+      const fingerprint = digest([principalKey, 'bearer', row.url, 'message.received', oldFilter]);
+      const id = 'sub_' + fingerprint;
+      const destinationId = 'mcp_' + fingerprint;
+      const enabled = row.state === 'active' ? 1 : 0;
+      await runtime.db.batch([
+        runtime.db.prepare(`INSERT INTO webhook_destinations
+          (id, user_id, connection_id, grant_id, label, url, hostname, conversation_ids,
+            encrypted_key, delivery_mode, delivery_enabled, bearer_enabled, signing_key_hash, encrypted_signing_key)
+          VALUES (?, ?, ?, ?, 'Webhook', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(destinationId, owner.userId, connectionId, owner.grantId, row.url, host,
+            JSON.stringify([conversationId]), row.bearer, row.mode, enabled, enabled, row.hash, row.signing),
+        runtime.db.prepare(`INSERT INTO event_subscriptions
+          (id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id, event_name,
+            arguments_json, conversation_id, callback_url, state, expires_at, activated_at, destination_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'message.received', ?, ?, '', ?, ?, ?, ?)`)
+          .bind(id, owner.userId, principal.providerUserId, owner.grantId, owner.clientId, principal.resource,
+            principalKey, connectionId, JSON.stringify(oldFilter), conversationId, row.state, expiresAt, activatedAt, destinationId),
+      ]);
+      seededIds.push(id);
+    }
+    const registeredNative = await runtime.rpc(owner.accessToken, 'events/subscribe', {
+      name: 'message.received', arguments: oldFilter,
+      delivery: { mode: 'webhook', url: 'https://native-filter-migration.example.test/events', secret: signingKey },
+    });
+    const nativeId = registeredNative.body.result.id;
+    expect(nativeId).toMatch(/^sub_/);
+    const subscriptions = async () => (await runtime.db.prepare('SELECT * FROM event_subscriptions ORDER BY id')
+      .all<{ destination_id: string | null; arguments_json: string }>()).results
+      .map(row => ({ ...row, arguments_json: JSON.parse(row.arguments_json) }));
+    const destinations = async () => (await runtime.db.prepare('SELECT * FROM webhook_destinations ORDER BY id').all()).results;
+    const before = await subscriptions();
+    const beforeDestinations = await destinations();
+    const migrated = before.map(row => row.destination_id == null ? row : { ...row, arguments_json: newFilter });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await runtime.migrate(through, migration);
+      expect(await subscriptions()).toEqual(migrated);
+      expect(await destinations()).toEqual(beforeDestinations);
+    }
+
+    const jobs = await emit();
+    expect(jobs).toHaveLength(2);
+    await runtime.queue(jobs);
+    expect(sent).toHaveLength(2);
+    const managed = sent.find(request => request.key === senderKey);
+    expect(managed).toBeDefined();
+    expect(new Webhook(signingKey).verify(managed!.body, managed!.headers!)).toMatchObject({
+      name: 'message.received', data: { text: 'Unicode callback 東京' },
+    });
+
+    expect((await subscribe()).structuredContent.data).toMatchObject({ subscriptionId: seededIds[0], filter: newFilter });
+    expect(await runtime.db.prepare('SELECT count(*) AS total FROM event_subscriptions').first('total')).toBe(3);
+
+    const malformed = '{"conversationIds":[';
+    await runtime.db.prepare('UPDATE event_subscriptions SET arguments_json = ? WHERE id = ?')
+      .bind(malformed, seededIds[1]).run();
+    await runtime.migrate(through, migration);
+    expect(await runtime.db.prepare('SELECT arguments_json FROM event_subscriptions WHERE id = ?')
+      .bind(seededIds[1]).first('arguments_json')).toBe(malformed);
+  } finally {
+    await runtime.runtime.dispose();
+  }
+}, 20_000);
 
 function expectedSignature(request: DeliveryRequest, key: string) {
   const input = [request.headers?.['webhook-id'], request.headers?.['webhook-timestamp'], request.body].join('.');

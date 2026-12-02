@@ -112,10 +112,10 @@ it('shows redacted webhook details and the latest retained outcome through the a
     const otherSession = await fixture.session('user_other');
     const headers = { cookie };
     const connectionId = owner.connections[0];
-    const conversationId = '5511999999999';
+    const conversationIds = ['5511999999999', '5511888888888-1234@g.us'];
     const name = 'manage_webhook_subscription';
     const registered = await fixture.rpc(owner.accessToken, 'tools/call', {
-      name, arguments: { operation: 'subscribe', url: routineUrl, senderKey, filter: { connectionId, conversationId }, ttlMs: null },
+      name, arguments: { operation: 'subscribe', url: routineUrl, senderKey, filter: { connectionId, conversationIds }, ttlMs: null },
     }, { 'Mcp-Name': name });
     expect(registered.body.result).toMatchObject({
       structuredContent: { data: { subscriptionId: expect.stringMatching(/^sub_/) } },
@@ -135,7 +135,7 @@ it('shows redacted webhook details and the latest retained outcome through the a
       ]);
     }
 
-    const subscription = { id, deliveryKind: 'webhook', destination: { label: 'Webhook', hostname: host }, conversationId, expiresAt: null };
+    const subscription = { id, deliveryKind: 'webhook', destination: { label: 'Webhook', hostname: host }, conversationIds: [...conversationIds].sort(), expiresAt: null };
     const listResponse = await fixture.fetch(path(connectionId), { headers });
     expect(listResponse.status).toBe(200);
     expect(await listResponse.json()).toMatchObject({ subscriptions: [subscription] });
@@ -159,6 +159,20 @@ it('shows redacted webhook details and the latest retained outcome through the a
     const missing = await (await fixture.fetch(detailPath, { headers })).json();
     expect(missing).toMatchObject({ subscription: { id, deliveryKind: 'webhook', destination: null } });
     expect(JSON.stringify(missing)).not.toContain('callbackUrl');
+
+    await fixture.db.prepare('UPDATE webhook_destinations SET grant_id = ? WHERE user_id = ?').bind(owner.grantId, owner.userId).run();
+    const page = await fixture.fetch('/connections', { headers });
+    const csrfCookie = page.headers.getSetCookie().find(value => value.startsWith('__Host-wapilot_csrf='))?.split(';')[0];
+    expect(csrfCookie).toMatch(/^__Host-wapilot_csrf=[A-Za-z0-9_-]{43}$/);
+    const stopped = await fixture.fetch(detailPath, {
+      method: 'DELETE',
+      headers: { cookie: `${cookie}; ${csrfCookie}`, origin: 'https://mcp.invalid', 'x-wapilot-csrf': csrfCookie!.split('=')[1] },
+    });
+    expect(stopped.status).toBe(200);
+    expect(await (await fixture.fetch(path(connectionId), { headers })).json()).toMatchObject({ subscriptions: [] });
+    expect(await (await fixture.fetch(path(connectionId) + '?recent=1', { headers })).json()).toMatchObject({
+      subscriptions: [{ id, conversationIds: [...conversationIds].sort(), state: 'cancelled' }],
+    });
   } finally {
     await fixture.runtime.dispose();
   }

@@ -82,7 +82,8 @@ repeat processing or resend an unconfirmed message.`;
 export const MCP_SERVER_INSTRUCTIONS = `${MCP_COMMON_INSTRUCTIONS}
 
 When manage_webhook_subscription is available, it can deliver incoming and sent
-messages for one conversation. Use the receiver's signingKey and senderKey if
+messages for selected conversations, optionally filtered by keywords and WhatsApp
+mentions. Use the receiver's signingKey and senderKey if
 it expects those credentials. Omit a key to keep or generate it. Use null to
 disable that credential. Keep credentials out of chat and tool results.`;
 export const MCP_SERVER_NAME = 'whatsapp-mcp';
@@ -408,7 +409,7 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
   const server = new McpServer(
     { name: MCP_SERVER_NAME, version: '0.1.0',
       description: trustedLocalScopes === undefined
-        ? 'WaPilot connects WhatsApp conversations to MCP tools and managed webhooks. Managed callbacks support Standard Webhooks signing and bearer authentication.'
+        ? 'WaPilot connects WhatsApp conversations to MCP tools and managed webhooks. Managed callbacks support conversation, keyword and mention filters, Standard Webhooks signing, and bearer authentication.'
         : 'WaPilot tools for local development.' },
     { instructions: trustedLocalScopes === undefined ? MCP_SERVER_INSTRUCTIONS : MCP_COMMON_INSTRUCTIONS }
   );

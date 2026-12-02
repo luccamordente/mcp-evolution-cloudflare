@@ -327,8 +327,15 @@ nova alteração é necessária.
 
 O HTTP autenticado anuncia `manage_webhook_subscription` quando o host de rotinas está configurado e a autorização OAuth inclui `mcp:read`. Clientes identificados como compatíveis com MCP Events usam os métodos `events/*`. Use a ferramenta quando o usuário pedir acompanhamento e o cliente não oferecer MCP Events.
 
-- `operation: "subscribe"` exige a URL HTTPS da rotina e `filter: { connectionId, conversationId }` para uma conversa exata de uma conexão própria. Omitir `ttlMs` define uma vigência de sete dias. Use um inteiro positivo em milissegundos para escolher um prazo de até sete dias ou `ttlMs: null` para uma assinatura sem expiração. A resposta inclui `subscriptionId`, o filtro efetivo e `refreshBefore`, que é `null` quando a assinatura não expira.
+- `operation: "subscribe"` exige a URL HTTPS da rotina e `filter` com `connectionId` de uma conexão própria e `conversationIds` com 1 a 25 IDs de conversa. Omitir `ttlMs` define uma vigência de sete dias. Use um inteiro positivo em milissegundos para escolher um prazo de até sete dias ou `ttlMs: null` para uma assinatura sem expiração. A resposta inclui `subscriptionId`, o filtro efetivo e `refreshBefore`, que é `null` quando a assinatura não expira.
 - `operation: "unsubscribe"` exige `subscriptionId` e encerra a assinatura para a mesma autorização.
+
+Uma mensagem precisa corresponder a uma das conversas e a pelo menos um item de cada lista opcional informada. O filtro vale para entrada e saída.
+
+- `keywords` aceita 1 a 20 termos literais com até 100 pontos de código Unicode cada. O WaPilot busca trechos no texto ou na legenda completos, sem distinguir maiúsculas de minúsculas. Acentos continuam distintos. Use esse filtro para buscar texto digitado como `@bot`.
+- `mentions` aceita 1 a 20 números de telefone ou IDs de usuários. Uma menção precisa constar nos metadados da própria mensagem. Em conversas de grupo, use o ID do grupo em `conversationIds` e o ID da pessoa em `mentions`.
+
+Omitir as duas listas opcionais inclui todas as mensagens elegíveis das conversas selecionadas. A ordem e itens repetidos não mudam o filtro efetivo. Alterar o filtro cria outra assinatura. Encerre a anterior antes de reutilizar uma chave de assinatura explícita.
 
 `signingKey` e `senderKey` são opcionais e independentes. Omitir um campo mantém a chave existente ou gera uma se estiver ausente. Envie a chave configurada no destino para preservar a autenticação esperada. Use `signingKey` no formato `whsec_` e informe `senderKey` sem o prefixo `Bearer`. Passe `null` para remover a chave e omitir seus cabeçalhos. As chaves ficam cifradas e não aparecem nas respostas. Repita `subscribe` com a mesma autorização, URL e filtro para alterar credenciais ou prazo sem trocar o ID.
 

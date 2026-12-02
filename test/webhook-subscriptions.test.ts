@@ -18,17 +18,88 @@ function call(token: string, args: Record<string, unknown>) {
   return fixture.rpc(token, 'tools/call', { name:tool, arguments:args }, {'Mcp-Name':tool});
 }
 
+it('advertises the new filter and rejects invalid requests without creating subscriptions', async () => {
+  const account = await fixture.issue({ email: 'managed-filter-validation@example.test' });
+  const connectionId = account.connections[0];
+  const catalog = (await fixture.rpc(account.accessToken, 'tools/list')).body.result.tools;
+  const schema = catalog.find((entry: { name: string }) => entry.name === tool).inputSchema;
+  const subscribeSchema = (schema.oneOf ?? schema.anyOf).find(
+    (entry: { properties?: { operation?: { const?: string } } }) => entry.properties?.operation?.const === 'subscribe',
+  );
+  expect(subscribeSchema.properties.filter).toMatchObject({
+    properties: {
+      conversationIds: { type: 'array', minItems: 1, maxItems: 25 },
+      keywords: { type: 'array', minItems: 1, maxItems: 20 },
+      mentions: { type: 'array', minItems: 1, maxItems: 20 },
+    },
+    required: ['connectionId', 'conversationIds'],
+    additionalProperties: false,
+  });
+  expect(subscribeSchema.properties.filter.properties).not.toHaveProperty('conversationId');
+
+  const valid = { connectionId, conversationIds: ['5511999999999'] };
+  const invalidFilters = [
+    { connectionId, conversationId: valid.conversationIds[0] },
+    { ...valid, conversationIds: [] },
+    { ...valid, conversationIds: ['*'] },
+    { ...valid, conversationIds: Array.from({ length: 26 }, (_, index) => `155501000${index}`) },
+    { ...valid, keywords: [] },
+    { ...valid, keywords: ['   '] },
+    { ...valid, keywords: ['🌱'.repeat(101)] },
+    { ...valid, keywords: Array.from({ length: 21 }, (_, index) => `keyword ${index}`) },
+    { ...valid, mentions: [] },
+    { ...valid, mentions: ['1234@g.us'] },
+    { ...valid, mentions: Array.from({ length: 21 }, (_, index) => `155501001${index}`) },
+    { ...valid, direction: 'outbound' },
+  ];
+  for (const filter of invalidFilters) {
+    const { body } = await call(account.accessToken, { operation: 'subscribe', url, filter });
+    expect(body.error ?? body.result?.isError).toBeTruthy();
+  }
+  expect(await fixture.db.prepare('SELECT count(*) AS total FROM event_subscriptions WHERE grant_id = ?')
+    .bind(account.grantId).first('total')).toBe(0);
+});
+
+it('renews canonical filters and reserves a distinct signing key for a different filter', async () => {
+  const account = await fixture.issue({ email: 'managed-filter-identity@example.test' });
+  const connectionId = account.connections[0];
+  const group = '1234-5678@g.us';
+  const number = '5511999999999';
+  const signingKey = 'whsec_' + Buffer.alloc(32, 77).toString('base64');
+  const subscribe = { operation: 'subscribe', url, senderKey, signingKey };
+  const canonical = { connectionId, conversationIds: [group, number], keywords: ['café', 'invoice'], mentions: [number] };
+  const first = (await call(account.accessToken, { ...subscribe, filter: canonical })).body.result.structuredContent.data;
+  expect(first).toMatchObject({ subscriptionId: expect.stringMatching(/^sub_/), filter: canonical });
+
+  const equivalent = {
+    connectionId,
+    conversationIds: [number + ':2@s.whatsapp.net', group, number],
+    keywords: [' INVOICE ', 'CAFE\u0301', 'invoice'],
+    mentions: [number + '@s.whatsapp.net', number],
+  };
+  const renewed = (await call(account.accessToken, { ...subscribe, filter: equivalent })).body.result.structuredContent.data;
+  expect(renewed).toMatchObject({ subscriptionId: first.subscriptionId, filter: canonical });
+
+  const changed = { ...canonical, keywords: ['new scope'] };
+  expect((await call(account.accessToken, { ...subscribe, filter: changed })).body.result.isError).toBe(true);
+  const stopped = await call(account.accessToken, { operation: 'unsubscribe', subscriptionId: first.subscriptionId });
+  expect(stopped.body.result.structuredContent.data.state).toBe('cancelled');
+  const replacement = (await call(account.accessToken, { ...subscribe, filter: changed })).body.result.structuredContent.data;
+  expect(replacement).toMatchObject({ subscriptionId: expect.stringMatching(/^sub_/), filter: changed });
+  expect(replacement.subscriptionId).not.toBe(first.subscriptionId);
+});
+
 it('accepts routine credentials directly and scopes each subscription to its OAuth grant', async () => {
   const discover = () => fixture.rpc(owner.accessToken, 'tools/list');
   expect((await discover()).body.result.tools.filter((entry: {name:string}) => entry.name === tool)).toHaveLength(1);
-  const subscribe = {operation:'subscribe',url,senderKey,filter:{connectionId:owner.connections[0],conversationId:'5511999999999'}};
+  const subscribe = {operation:'subscribe',url,senderKey,filter:{connectionId:owner.connections[0],conversationIds:['5511999999999']}};
   const first = (await call(owner.accessToken,subscribe)).body.result.structuredContent.data;
   expect(first).toMatchObject({subscriptionId:expect.stringMatching(/^sub_/),filter:subscribe.filter,refreshBefore:expect.any(String)});
 
-  const alias = (await call(owner.accessToken,{...subscribe,filter:{...subscribe.filter,conversationId:'5511999999999:12@s.whatsapp.net'}})).body;
+  const alias = (await call(owner.accessToken,{...subscribe,filter:{...subscribe.filter,conversationIds:['5511999999999:12@s.whatsapp.net']}})).body;
   expect(alias.result.structuredContent.data.subscriptionId).toBe(first.subscriptionId);
-  const rejected = (await call(owner.accessToken,{...subscribe,filter:{...subscribe.filter,conversationId:'*'}})).body;
-  expect(rejected.result.isError).toBe(true);
+  const rejected = (await call(owner.accessToken,{...subscribe,filter:{...subscribe.filter,conversationIds:['*']}})).body;
+  expect(rejected.error ?? rejected.result?.isError).toBeTruthy();
   const mixed = (await call(owner.accessToken,{...subscribe,operation:'unsubscribe',subscriptionId:first.subscriptionId})).body;
   expect(mixed.error ?? mixed.result?.isError).toBeTruthy();
 
@@ -62,7 +133,7 @@ it('hides the fallback from known MCP Events clients', async () => {
 
 it('clears the stored key when a watch expires and accepts renewal with a supplied key', async () => {
   const account = await fixture.issue();
-  const args = {operation:'subscribe',url,senderKey,filter:{connectionId:account.connections[0],conversationId:'5511999999999'},ttlMs:60_000};
+  const args = {operation:'subscribe',url,senderKey,filter:{connectionId:account.connections[0],conversationIds:['5511999999999']},ttlMs:60_000};
   const first = (await call(account.accessToken,args)).body.result.structuredContent.data;
   const key = () => fixture.db.prepare(`SELECT d.encrypted_key FROM webhook_destinations d
     JOIN event_subscriptions s ON s.destination_id = d.id WHERE s.id = ?`).bind(first.subscriptionId).first('encrypted_key');

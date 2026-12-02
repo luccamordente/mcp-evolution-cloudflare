@@ -174,7 +174,9 @@ export const subscriptionScript = `
     const tone = item.state === 'active' ? (item.authorization === 'valid' ? ' is-active' : ' is-warning') : '';
     const webhook = item.deliveryKind === 'webhook';
     const trigger = webhook ? 'Nova mensagem' : item.eventName === 'message.received' ? 'Nova mensagem recebida' : item.eventName;
-    const scope = item.conversationId ? 'Uma conversa específica' : 'Todas as conversas';
+    const conversationIds = webhook ? item.conversationIds : item.conversationId ? [item.conversationId] : [];
+    const scope = conversationIds.length > 1 ? conversationIds.length + ' conversas específicas'
+      : conversationIds.length === 1 ? 'Uma conversa específica' : webhook ? 'Filtro indisponível' : 'Todas as conversas';
     const destination = webhook ? webhookDestinationLabel(item.destination) : item.callbackUrl;
     return '<details class="subscription-details" data-subscription="' + escapeHtml(item.id) + '">'
       + '<summary><span class="subscription-identity"><span><span class="subscription-name">' + escapeHtml(item.appName)
@@ -187,7 +189,8 @@ export const subscriptionScript = `
       + '<dt>' + (webhook ? 'Webhook' : 'Destino da entrega') + '</dt><dd class="subscription-url">' + escapeHtml(destination) + '</dd>'
       + (webhook ? '<dt>Última entrega</dt><dd data-latest-webhook-delivery>Carregando entregas…</dd>' : '')
       + '<dt>Gatilho</dt><dd>' + escapeHtml(trigger) + '</dd>'
-      + (item.conversationId ? '<dt>Conversa</dt><dd><code>' + escapeHtml(item.conversationId) + '</code></dd>' : '')
+      + (conversationIds.length ? '<dt>' + (conversationIds.length === 1 ? 'Conversa' : 'Conversas')
+        + '</dt><dd>' + conversationIds.map(id => '<code>' + escapeHtml(id) + '</code>').join(', ') + '</dd>' : '')
       + '<dt>Ativada em</dt><dd>' + timeTag(item.activatedAt) + '</dd>'
       + '<dt>Referência da autorização</dt><dd><code>' + escapeHtml(item.authorizationId) + '</code></dd>'
       + '<dt>Referência da assinatura</dt><dd><code>' + escapeHtml(item.id) + '</code></dd></dl>'

@@ -190,12 +190,13 @@ it('rejects bearer compatibility, invalid sessions and credentials from the othe
   }
 });
 
-it('requires a deliberate D1 link and rejects a disabled account on every protected surface', async () => {
+it('requires an active D1 link and rejects a disabled account on every protected surface', async () => {
   const unlinked = await fixture.session('user_unlinked');
   for (const path of ['/', '/connections']) {
     const pending = await fixture.fetch(path, { redirect: 'manual', headers: { cookie: unlinked.cookie, accept: 'text/html' } });
     expect(pending.status).toBe(403);
-    expect(await pending.text()).toContain('Sua conta aguarda ativação');
+    const html = await pending.text();
+    expect(html).toContain('"mode":"first-access"');
   }
   const { cookie } = await fixture.session();
   await fixture.db.prepare("UPDATE users SET status = 'disabled' WHERE id = 'seed-lucca'").run();

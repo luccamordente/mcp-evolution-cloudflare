@@ -1,7 +1,7 @@
 import { ingestEventDeliveries } from './lib/event-deliveries';
 import { invalidateEventGrant } from './lib/mcp-events';
 import { Hono } from 'hono';
-import { authenticateBrowserRequest, appendAuthHeaders, browserSessionScripts, safeReturnPath, authResponse, AuthError, browserCsrfCookie, assertBrowserMutation } from './lib/auth';
+import { authenticateBrowserRequest, appendAuthHeaders, browserSessionScripts, safeReturnPath, authResponse, AuthError, browserCsrfCookie, assertBrowserMutation, verifyClerkSession } from './lib/auth';
 import { authPage, SESSION_CONTROL } from './ui/auth';
 import { audit, createConnection, ensureUser, findConnectionByFriendlyName, findConnectionByInstanceId, getConnection, listConnections, listRecentAudit, removeConnection, repointConnection, revealConnectionToken, setDefaultConnection, updateConnection, validateWebhookEvent } from './lib/db';
 import { connectionIdFromResponse, EvolutionGoAdminClient, EvolutionApiError } from './lib/evolution';
@@ -14,6 +14,8 @@ import { authorizationListOptions, isValidAuthorizationId, listAuthorizations } 
 import { describeEventSubscriptions, eventPageCursor, getEventSubscription, isEventSubscriptionId, listEventSubscriptionDeliveries, listEventSubscriptions, stopEventSubscription } from './lib/event-subscriptions';
 import { activateInvitedUser, inviteUser, InvitationError } from './lib/invitations';
 import { z } from 'zod';
+import { activateClerkIdentity, isClerkUserId, logClerkActivation } from './lib/clerk-activation';
+import { clerkWebhook } from './lib/clerk-webhook';
 import { serveAttachment } from './lib/attachments';
 
 export type ProvisionInput = { ownerEmail: string; name: string; instanceId: string; phoneNumber?: string };
@@ -23,6 +25,7 @@ const app = new Hono<{ Bindings: Env }>();
 export const MCP_PROTOCOL_VERSION = '2026-07-28' as const;
 
 app.get('/healthz', (c) => c.json({ ok: true, service: 'mcp-evolution-cloudflare', protocol: MCP_PROTOCOL_VERSION }));
+app.post('/webhooks/clerk', c => clerkWebhook(c.req.raw, c.env));
 app.get('/attachments/:token', c => serveAttachment(c.req.raw, c.env, c.req.param('token')));
 
 async function requireUiAuth(c: any): Promise<import('./types').AuthenticatedUser | Response> {
@@ -52,10 +55,33 @@ app.post('/admin/invitations', async (c) => {
 app.post('/admin/invitations/:userId/activate', async (c) => {
   const auth = await requireAdminUiAuth(c); if (auth instanceof Response) return auth;
   if (!isAdminOperator(auth.email, c.env)) return c.json({ error: 'Acesso administrativo do WaPilot necessário.' }, 403);
-  const input = z.object({ clerkUserId: z.string().regex(/^user_[A-Za-z0-9]+$/).max(128) }).strict().safeParse(await c.req.json().catch(() => null));
+  const input = z.object({ clerkUserId: z.string().refine(isClerkUserId) }).strict().safeParse(await c.req.json().catch(() => null));
   if (!input.success) return c.json({ error: 'Informe o identificador da conta a ativar no WaPilot.' }, 400);
   try { return c.json(await activateInvitedUser(c.env, c.req.param('userId'), input.data.clerkUserId)); }
   catch (error) { return c.json({ error: error instanceof InvitationError ? error.message : 'Não foi possível ativar esta conta no WaPilot.' }, error instanceof InvitationError ? error.status : 503); }
+});
+
+app.post('/auth/first-access', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (c.env.ENVIRONMENT === 'local') return c.json({ error: 'Sua conta aguarda ativação por um administrador do WaPilot.' }, 403);
+  try { assertBrowserMutation(c.req.raw, c.env); }
+  catch (error) { return authResponse(error instanceof AuthError ? error : new AuthError(503, 'Não foi possível verificar a ação no WaPilot.')); }
+
+  const session = await verifyClerkSession(c.req.raw, c.env, { sessionCookieOnly: true });
+  if (session instanceof Response) return session;
+  const respond = (response: Response) => appendAuthHeaders(response, session.headers);
+  try {
+    const result = await activateClerkIdentity(c.env, session.clerkUserId);
+    logClerkActivation('first_access', result.state);
+    if (result.state === 'active') return respond(c.json({ returnTo: safeReturnPath(c.req.query('returnTo') ?? null, c.env) }));
+    const error = result.state === 'unverified'
+      ? 'Verifique seu e-mail principal e recarregue a página para continuar.'
+      : 'Seu acesso ao WaPilot precisa de conferência de um administrador.';
+    return respond(c.json({ error }, 403));
+  } catch {
+    logClerkActivation('first_access', 'unavailable');
+    return respond(c.json({ error: 'Não foi possível verificar seu acesso ao WaPilot. Recarregue a página para tentar novamente.' }, 503));
+  }
 });
 
 app.get('/', async (c) => {
@@ -70,7 +96,7 @@ for (const [path, mode] of [['/sign-in', 'sign-in'], ['/accept-invitation', 'inv
     c.header('X-Frame-Options', 'DENY');
     try {
       const returnTo = mode === 'invitation' ? '/connections' : safeReturnPath(c.req.query('returnTo') ?? null, c.env);
-      return c.html(authPage(mode === 'invitation' ? 'Aceite seu convite ao WaPilot' : 'Entre no WaPilot', mode === 'invitation' ? 'Conclua seu cadastro. Depois, um administrador ativará seu acesso.' : 'Use seu e-mail e o código de verificação para continuar.', browserSessionScripts(c.env, mode, returnTo), true));
+      return c.html(authPage(mode === 'invitation' ? 'Aceite seu convite ao WaPilot' : 'Entre no WaPilot', mode === 'invitation' ? 'Conclua seu cadastro e confirme seu e-mail para solicitar acesso ao WaPilot.' : 'Use seu e-mail e o código de verificação para continuar.', browserSessionScripts(c.env, mode, returnTo), true));
     } catch { return authResponse(new AuthError(503, 'O acesso ao WaPilot está indisponível.')); }
   });
 }

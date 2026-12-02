@@ -17,6 +17,7 @@ export interface Env {
   CLERK_PUBLISHABLE_KEY?: string;
   CLERK_SECRET_KEY?: string;
   CLERK_JWT_KEY?: string;
+  CLERK_WEBHOOK_SIGNING_SECRET?: string;
   LOCAL_DEV_USER_EMAIL?: string;
   CONSENT_SECRET?: string;
   /** Separate allowlist for the read-only operational admin panel. */

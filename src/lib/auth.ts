@@ -78,16 +78,9 @@ export function assertBrowserMutation(request: Request, env: Env): void {
   if (request.headers.get('origin') !== browserOrigin(env) || request.headers.get('sec-fetch-site') === 'cross-site' || !/^[A-Za-z0-9_-]{43}$/.test(cookie) || !/^[A-Za-z0-9_-]{43}$/.test(header) || !timingSafeEqual(new TextEncoder().encode(cookie), new TextEncoder().encode(header))) throw new AuthError(403, 'Esta ação precisa ser iniciada no WaPilot.');
 }
 
-export async function authenticateBrowserRequest(request: Request, env: Env): Promise<{ user: AuthenticatedUser; headers: Headers } | Response> {
+export async function verifyClerkSession(request: Request, env: Env, options?: { sessionCookieOnly: true }): Promise<{ clerkUserId: string; headers: Headers } | Response> {
   let responseHeaders = new Headers();
   try {
-    if (env.ENVIRONMENT === 'local') {
-      const email = (env.LOCAL_DEV_USER_EMAIL ?? 'dev@example.test').trim().toLowerCase();
-      if (!email || !email.includes('@')) throw new AuthError(503, 'O acesso local ao WaPilot não está configurado.');
-      const local = { id: 'local:' + email, email, claims: { local: true } };
-      const user = await bootstrapLocalUser(env.DB, local);
-      return { user: { ...user, claims: {} }, headers: new Headers() };
-    }
     const origin = browserOrigin(env);
     const issuer = clerkFrontend(env);
     if (!env.CLERK_SECRET_KEY || new URL(request.url).origin !== origin) throw new AuthError(503, 'O acesso ao WaPilot está indisponível.');
@@ -98,6 +91,12 @@ export async function authenticateBrowserRequest(request: Request, env: Env): Pr
     const verificationUrl = new URL(request.url);
     verificationUrl.searchParams.delete('__clerk_redirect_url');
     verificationUrl.searchParams.delete('__clerk_ticket');
+    if (options?.sessionCookieOnly) {
+      // First access requires a session cookie issued before the POST.
+      verificationUrl.search = '';
+      const cookies = headers.get('cookie')?.split(';').filter(cookie => !/^\s*__clerk_handshake(?:_nonce)?\s*=/.test(cookie));
+      if (cookies) headers.set('cookie', cookies.join(';'));
+    }
     const client = createClerkClient({ secretKey: env.CLERK_SECRET_KEY, publishableKey: env.CLERK_PUBLISHABLE_KEY });
     const state = await client.authenticateRequest(new Request(verificationUrl, { method: request.method, headers }), { acceptsToken: 'session_token', issuer, authorizedParties: [origin], jwtKey: env.CLERK_JWT_KEY });
     responseHeaders = publicAuthHeaders(state.headers);
@@ -118,12 +117,45 @@ export async function authenticateBrowserRequest(request: Request, env: Env): Pr
     }
     const auth = state.toAuth();
     if (!auth?.userId || !('sessionClaims' in auth) || auth.sessionClaims.azp !== origin) throw new AuthError(401, 'Entre no WaPilot para continuar.');
-    const owner = await env.DB.prepare('SELECT id, email, status FROM users WHERE clerk_user_id = ?').bind(auth.userId).first<{ id: string; email: string; status: string }>();
-    if (!owner) throw new AuthError(403, 'Sua conta aguarda ativação por um administrador do WaPilot.');
+    return { clerkUserId: auth.userId, headers: responseHeaders };
+  } catch (error) {
+    return appendAuthHeaders(authResponse(browserAuthFailure(error)), responseHeaders);
+  }
+}
+
+function browserAuthFailure(error: unknown): AuthError {
+  return error instanceof AuthError ? error : new AuthError(503, 'Não foi possível verificar o acesso ao WaPilot.');
+}
+
+export async function authenticateBrowserRequest(request: Request, env: Env): Promise<{ user: AuthenticatedUser; headers: Headers } | Response> {
+  let responseHeaders = new Headers();
+  try {
+    if (env.ENVIRONMENT === 'local') {
+      const email = (env.LOCAL_DEV_USER_EMAIL ?? 'dev@example.test').trim().toLowerCase();
+      if (!email || !email.includes('@')) throw new AuthError(503, 'O acesso local ao WaPilot não está configurado.');
+      const local = { id: 'local:' + email, email, claims: { local: true } };
+      const user = await bootstrapLocalUser(env.DB, local);
+      return { user: { ...user, claims: {} }, headers: new Headers() };
+    }
+    const session = await verifyClerkSession(request, env);
+    if (session instanceof Response) return session;
+    responseHeaders = session.headers;
+    const owner = await env.DB.prepare('SELECT id, email, status FROM users WHERE clerk_user_id = ?').bind(session.clerkUserId).first<{ id: string; email: string; status: string }>();
+    if (!owner) {
+      if (pageNavigation(request)) {
+        const url = new URL(request.url);
+        const csrf = browserCsrfCookie(request, env);
+        if (csrf) responseHeaders.append('Set-Cookie', csrf);
+        const scripts = browserSessionScripts(env, 'first-access', url.pathname + url.search);
+        const body = authPage('Acesso ao WaPilot', 'Estamos verificando se seu cadastro pode ser liberado.', scripts);
+        return appendAuthHeaders(new Response(body, { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' } }), responseHeaders);
+      }
+      throw new AuthError(403, 'Conclua o primeiro acesso pelo navegador do WaPilot.');
+    }
     if (owner.status !== 'active') throw new AuthError(403, 'Esta conta não tem acesso ao WaPilot.');
     return { user: { id: owner.id, email: owner.email, claims: {} }, headers: responseHeaders };
   } catch (error) {
-    const failure = error instanceof AuthError ? error : new AuthError(503, 'Não foi possível verificar o acesso ao WaPilot.');
+    const failure = browserAuthFailure(error);
     if (failure.status === 403 && pageNavigation(request)) return appendAuthHeaders(new Response(authPage('Acesso ao WaPilot', failure.message, browserSessionScripts(env, 'message')), { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'no-referrer' } }), responseHeaders);
     return appendAuthHeaders(authResponse(failure), responseHeaders);
   }

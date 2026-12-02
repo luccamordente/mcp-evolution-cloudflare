@@ -24,6 +24,7 @@ import { getMessageDocumentOriginal } from './document-original';
 import { sendMessageInput, expandSendMessage, prepareSendMessage, messagePresentation, SendMessageInputError, type OutgoingMessage } from './send-message';
 import { getSendStatus, idempotentSend, SendOperationError } from './send-idempotency';
 import { audit, ensureUser, getConnection, listConnections, resolveConnection, revealConnectionToken, sha256 } from './db';
+import { feedbackInput, submitFeedback } from './product-feedback';
 
 const MCP_COMMON_INSTRUCTIONS = `WaPilot provides access to your WhatsApp connections, contacts, groups,
 messages, and sends.
@@ -53,6 +54,12 @@ and structured content do not map directly to outgoing message.kind values.
 For paginated lists, keep the same filters and advance options.offset by
 options.limit while hasMore is true, within the tool's search window.
 Results may change between calls.
+
+If the user needs a feature WaPilot does not support, explain the limitation,
+share a workaround if available, and offer once to send a feature request.
+For permission, connection, or temporary errors, follow the tool's recovery
+guidance. If the user asks to send feedback at any time, use submit_feedback
+after they approve the text.
 
 Results expose JSON in structuredContent.data and as serialized text in
 content. A handled tool failure sets isError: true and returns data.error
@@ -124,6 +131,12 @@ connection, and shared send options in options.
 Use options.to: "status" only for text, image, or video.
 Acceptance does not confirm delivery or reading. Inspect an unconfirmed
 send with get_message before considering another send.`,
+  submit_feedback: `Show the user the exact text to send and wait for approval. If the user explicitly
+asks to send suitable text they already supplied, use it directly. For a feature
+request, describe what the user wanted to accomplish. For a bug, summarize what
+they expected and what happened. Leave out WhatsApp message contents, contact
+details, attachments, credentials, and raw logs. Tell the user their feedback
+was sent only after WaPilot returns a feedback ID.`,
 } as const;
 export const TOOL_TITLES = {
   search_connections: 'Search connections',
@@ -134,6 +147,7 @@ export const TOOL_TITLES = {
   search_messages: 'Search messages',
   get_message: 'Get message',
   send_message: 'Send message',
+  submit_feedback: 'Send feedback to WaPilot',
 } as const;
 
 // `z.unknown()` emits an empty JSON Schema (`{}`), which declares no validation
@@ -166,8 +180,7 @@ export const TOOL_ANNOTATIONS = {
 const readOnlyAnnotations = TOOL_ANNOTATIONS.readOnly;
 const sendAnnotations = TOOL_ANNOTATIONS.send;
 
-/** Tools that create WhatsApp side effects and therefore need the mcp:write scope. */
-export const WRITE_TOOLS: ReadonlySet<string> = new Set(['send_message', 'update_contact', 'update_message']);
+export const WRITE_TOOLS: ReadonlySet<string> = new Set(['send_message', 'update_contact', 'update_message', 'submit_feedback']);
 export const WRITE_SCOPE = 'mcp:write';
 
 /** True when the transport-validated token carries mcp:write. Missing auth info is denied. */
@@ -214,6 +227,7 @@ export type McpErrorCode =
   | 'contact_result_unknown' | 'contact_update_pending'
   | 'message_update_pending' | 'message_update_idempotency_unavailable'
   | 'idempotency_conflict'
+  | keyof typeof feedbackFailures
   | 'send_in_progress'
   | 'send_result_unknown'
   | 'send_idempotency_unavailable'
@@ -275,6 +289,16 @@ class MessageResponsesError extends Error {
   constructor() { super('WaPilot has no retained response relationship for this message. The poll or event itself may still be available.'); }
 }
 
+const feedbackFailures = {
+  feedback_conflict: { status: 409, message: 'This submission key already identifies different WaPilot feedback.' },
+  feedback_unavailable: { status: 503, message: 'WaPilot could not confirm that your feedback was saved.' },
+  feedback_account_inactive: { status: 403, message: 'This account does not have access to WaPilot.' },
+};
+
+export class FeedbackError extends Error {
+  constructor(readonly code: keyof typeof feedbackFailures) { super(feedbackFailures[code].message); }
+}
+
 function sanitizedMessage(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : fallback;
   return message
@@ -287,6 +311,9 @@ function sanitizedMessage(error: unknown, fallback: string): string {
 }
 
 function classifyBaseError(error: unknown, operation: string): Omit<McpToolError, 'recovery'> {
+  if (error instanceof FeedbackError) {
+    return { code: error.code, status: feedbackFailures[error.code].status, operation, retryable: false, message: error.message, hint: '' };
+  }
   if (error instanceof ReactionsUnavailableError) return { code: 'reactions_unavailable', status: 502, retryable: false, operation, message: error.message, hint: '' };
   if (error instanceof MessageResponsesError) return { code: 'responses_unavailable', status: 404, retryable: false, operation, message: error.message, hint: '' };
   if (error instanceof OptionsError) return { code: error.code, status: 400, retryable: false, operation, message: sanitizedMessage(error, 'WaPilot options are invalid.'), hint: 'Correct the requested WaPilot options.', validationIssues: error.validationIssues?.map(issue => ({ ...issue, path: sanitizedMessage(new Error(issue.path), 'arguments'), message: sanitizedMessage(new Error(issue.message), 'Invalid field.') })) };
@@ -741,6 +768,33 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
     try { message = expandSendMessage(input); }
     catch (error) { return fail('send_message', error instanceof z.ZodError ? invalidOptions(error, 'message') : error, { outcome: 'failed', dispatchState: 'not_started' }); }
     return send(ctx, input.options.connectionId, message, input.options.idempotencyKey);
+  });
+
+  server.registerTool('submit_feedback', {
+    title: TOOL_TITLES.submit_feedback,
+    description: [
+      trustedLocalScopes === undefined
+        ? 'Send a feature request, bug report, or other feedback to the WaPilot team.'
+        : 'Record test feedback in the local WaPilot development database. Tell the user the submission is local to this workspace.',
+      TOOL_DESCRIPTIONS.submit_feedback,
+    ].join('\n'),
+    inputSchema: feedbackInput,
+    outputSchema: z.object({ data: z.object({ feedbackId: z.uuid(), status: z.literal('submitted') }) }),
+    annotations: { ...sendAnnotations, idempotentHint: true, openWorldHint: false },
+  }, async (input, ctx) => {
+    if (!canWrite(ctx)) return fail('submit_feedback', new InsufficientScopeError());
+
+    try {
+      const result = await submitFeedback(env.DB, ensured.id, input);
+      switch (result.kind) {
+        case 'submitted': return ok({ feedbackId: result.feedbackId, status: 'submitted' });
+        case 'conflict': return fail('submit_feedback', new FeedbackError('feedback_conflict'));
+        case 'inactive': return fail('submit_feedback', new FeedbackError('feedback_account_inactive'));
+      }
+    } catch {
+      console.warn(JSON.stringify({ event: 'wapilot_feedback_unavailable' }));
+      return fail('submit_feedback', new FeedbackError('feedback_unavailable'));
+    }
   });
 
   return server;

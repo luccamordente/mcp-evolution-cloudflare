@@ -3,7 +3,7 @@ import { AttachmentError } from '../../src/lib/attachments';
 import { AudioTranscriptionError } from '../../src/lib/audio-transcription';
 import { DocumentReadingError } from '../../src/lib/document-reading';
 import { EvolutionApiError, ForwardSourceError, MessageImageError } from '../../src/lib/evolution';
-import { InsufficientScopeError, type McpErrorCode } from '../../src/lib/mcp';
+import { FeedbackError, InsufficientScopeError, type McpErrorCode } from '../../src/lib/mcp';
 import { OptionsError } from '../../src/lib/mcp-options';
 import { PdfProcessingError } from '../../src/lib/pdf-policy';
 import { SendOperationError } from '../../src/lib/send-idempotency';
@@ -31,6 +31,9 @@ export const toolErrorScenarios: Record<McpErrorCode, ErrorScenario> = {
   message_update_pending: classified(() => new MessageUpdateError('message_update_pending', 'WaPilot is waiting for the earlier message update.'), { status: 409, retryable: false, action: 'stop' }, 'update_message'),
   message_update_idempotency_unavailable: classified(() => new MessageUpdateError('message_update_idempotency_unavailable', 'WaPilot could not verify the key for this message update.'), { status: 503, retryable: false, action: 'stop' }, 'update_message'),
   idempotency_conflict: classified(() => new SendOperationError('idempotency_conflict', 'WaPilot received different arguments for the same action key.'), reconcile, 'send_message'),
+  feedback_conflict: classified(() => new FeedbackError('feedback_conflict'), { ...correct, status: 409 }, 'submit_feedback'),
+  feedback_unavailable: classified(() => new FeedbackError('feedback_unavailable'), { status: 503, retryable: false, action: 'stop' }, 'submit_feedback'),
+  feedback_account_inactive: classified(() => new FeedbackError('feedback_account_inactive'), { ...operator, status: 403 }, 'submit_feedback'),
   send_in_progress: classified(() => new SendOperationError('send_in_progress', 'WaPilot cannot confirm this send yet.'), reconcile, 'send_message'),
   send_result_unknown: classified(() => new SendOperationError('send_result_unknown', 'WaPilot could not confirm the earlier send.'), reconcile, 'send_message'),
   send_idempotency_unavailable: classified(() => new SendOperationError('send_idempotency_unavailable', 'WaPilot could not reserve this action safely.'), { ...operator, status: 503, tool: 'get_message' }, 'send_message'),

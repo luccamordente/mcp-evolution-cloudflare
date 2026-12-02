@@ -48,9 +48,16 @@ export function recoveryFor(error: Pick<McpToolError, 'code' | 'operation' | 'st
     case 'send_idempotency_unavailable':
       return { action: operation === 'send_message' ? 'contact_operator' : 'reconcile_send', tool: 'get_message', steps: ['WaPilot cannot access the send safety record. Do not bypass deduplication by removing or changing the key.', 'Retry the status lookup later with the same connection and key. If it remains unavailable, ask the WaPilot operator to restore the service.', 'dispatchState: not_started confirms only that this attempt stopped before dispatch; it does not settle any earlier attempt.'] };
     case 'insufficient_scope':
+      if (operation === 'submit_feedback') return { action: 'reauthorize', steps: ['Reconnect the MCP client with permission to send feedback to WaPilot (mcp:write).'] };
       if (operation === 'update_contact') return {action:'reauthorize',steps:['Reconnect the MCP client with permission to change contacts (mcp:write).']};
       if (operation === 'update_message') return { action: 'reauthorize', steps: ['Reconnect the MCP client with permission to update WhatsApp messages (mcp:write).'] };
       return { action: 'reauthorize', steps: ['Reconnect the MCP client and grant WaPilot permission to send messages (mcp:write).', 'After authorization, confirm the intended recipient and content before submitting the send.'] };
+    case 'feedback_conflict':
+      return { action: 'correct_arguments', steps: ['To recover the earlier feedback reference, reuse the original category, text, and key. Generate a fresh key only for a separately approved submission.'] };
+    case 'feedback_unavailable':
+      return { action: 'stop', steps: ['If you retry this approved submission, reuse the same idempotencyKey, category, and message. Report that the submission is unconfirmed until WaPilot returns a feedback ID.'] };
+    case 'feedback_account_inactive':
+      return { action: 'contact_operator', steps: ['Ask the WaPilot team to check access for this account.'] };
     case 'no_document_text': case 'document_text_too_large': case 'document_conversion_failed':
       return { action: 'inspect_message', tool: 'get_message', steps: ['Use include: ["metadata"] for bounded PDF text chunks and page information, or encodingFormat: "image/*" to inspect selected pages.', 'For scans or visual content, inspect the returned images or retrieve the original PDF for an available external reader. WaPilot text extraction does not perform OCR.', 'Avoid automatically repeating the failed whole-document extraction.'] };
     case 'document_reading_unavailable': case 'transcription_unavailable':

@@ -3,6 +3,7 @@ import { getOAuthApi } from '@cloudflare/workers-oauth-provider';
 import { consumeEventDeliveries, cleanupEventDeliveries, recoverEventDeliveries } from './lib/event-deliveries';
 import { cleanupEventSubscriptions } from './lib/mcp-events';
 import { cleanupSendOperations } from './lib/send-idempotency';
+import { cleanupProductFeedback } from './lib/product-feedback';
 import app from './index';
 import type { Env } from './types';
 
@@ -25,11 +26,13 @@ export default {
       (SELECT MIN(expires_at) FROM event_subscriptions WHERE encrypted_secret IS NOT NULL) AS subscription_secrets,
       (SELECT MIN(previous_secret_until) FROM event_subscriptions WHERE encrypted_previous_secret IS NOT NULL) AS rotation_keys,
       (SELECT MIN(expires_at) FROM event_grant_revocations) AS revocations,
-      (SELECT MIN(expires_at) FROM send_operations) AS sends`).first<Record<string,number|null>>();
+      (SELECT MIN(expires_at) FROM send_operations) AS sends,
+      (SELECT MIN(expires_at) FROM product_feedback) AS feedback`).first<Record<string,number|null>>();
     const cleanupLag=Math.max(0,now-Math.min(now,...Object.values(due ?? {}).map(value=>value ?? now)));
     await cleanupEventDeliveries(env.DB,now);
     await cleanupEventSubscriptions(env.DB,now);
     await cleanupSendOperations(env.DB,now);
+    await cleanupProductFeedback(env.DB,now);
     const recovery=await recoverEventDeliveries(env,now);
     console.log(JSON.stringify({event:'mcp_events_maintenance',...recovery,cleanup_lag_ms:cleanupLag,schedule_lag_ms:Math.max(0,Date.now()-controller.scheduledTime)}));
   },

@@ -26,8 +26,7 @@ it('removes legacy content on upgrade, preserves identity and operational state,
     return Response.json({ jsonapi: { version: '1.1' }, data });
   }, '0008_event_deliveries.sql');
   try {
-    // The running Worker needs its additive subscription migration even when the destructive legacy cleanup is pending.
-    await fixture.migrate('0013_connection_last_connected_at.sql', '0016_managed_webhook_credentials.sql');
+    await fixture.migrate('0013_connection_last_connected_at.sql', '0017_product_feedback.sql');
     const account = await fixture.issue({ scope: 'mcp:read mcp:write' });
     const connectionId = account.connections[0];
     const hook = await fixture.webhook(connectionId);

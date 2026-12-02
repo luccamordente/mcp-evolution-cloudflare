@@ -48,7 +48,7 @@ export function oauthOptions(resourceBaseUrl: string, fallback?: ExportedHandler
         // Step-up: a write tool called with a read-only token gets a standard 403
         // insufficient_scope challenge naming mcp:write, so clients can re-authorize.
         if (auth && !auth.scope.includes(WRITE_SCOPE) && request.method === 'POST' && await callsWriteTool(request)) {
-          return insufficientScope(auth as unknown as OAuthResourceAuth, ['mcp:read', WRITE_SCOPE], 'Changing WhatsApp data requires the mcp:write scope.');
+          return insufficientScope(auth, ['mcp:read', WRITE_SCOPE], 'WhatsApp actions and WaPilot feedback submissions require the mcp:write scope.');
         }
         if (auth) {
           const oauth = getOAuthApi(oauthOptions(resourceBaseUrl), env);
@@ -165,7 +165,7 @@ function consentHtml(clientName: string, redirectHost: string, scopes: string[],
   const esc = (value: string) => value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char));
   const scopeLabels: Record<string, string> = {
     'mcp:read': 'Consultar seus dados do WhatsApp',
-    'mcp:write': 'Enviar mensagens e executar ações autorizadas',
+    'mcp:write': 'Enviar mensagens, executar ações autorizadas e enviar feedback ao WaPilot',
     offline_access: 'Continuar conectado quando você não estiver usando o app',
   };
   const requestedScopes = scopes.length

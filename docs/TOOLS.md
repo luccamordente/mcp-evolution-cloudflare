@@ -12,8 +12,23 @@ O catálogo compartilhado inclui as ferramentas abaixo. O HTTP também pode anun
 | `update_contact` | `contactId, operation, options?` | Bloqueio e etiquetas do contato |
 | `update_message` | `targets, operation, options?` | Ações sobre mensagens retidas na conexão escolhida |
 | `send_message` | `message, options` | Rotas de envio existentes; veja [SEND-MESSAGE.md](SEND-MESSAGE.md) |
+| `submit_feedback` | `category, message, idempotencyKey` | Feedback privado do usuário no D1 |
 
 Não há ferramentas separadas de status, galeria, respostas ou mídia. A UI de comprovante de envio permanece disponível; a galeria não é publicada.
+
+## Feedback ao WaPilot
+
+`submit_feedback` registra uma sugestão, um relato de problema ou outro comentário para a equipe do WaPilot. A ferramenta exige usuário ativo e escopo `mcp:write`. O envio usa a conta autenticada e dispensa conexão com o WhatsApp.
+
+| Campo obrigatório | Valor |
+| --- | --- |
+| `category` | `feature_request`, `bug_report` ou `general`. |
+| `message` | Texto com 1 a 2.000 caracteres após remover espaços das extremidades. |
+| `idempotencyKey` | UUID gerado pelo cliente para o envio aprovado. |
+
+O schema rejeita campos desconhecidos. Ao detectar uma funcionalidade ausente, o agente explica a limitação, sugere uma alternativa se houver e oferece uma vez o envio de feedback. Para erros de permissão, conexão ou falhas temporárias, o agente segue a orientação de recuperação. O agente mostra o texto ao usuário e aguarda aprovação, ou usa o texto apropriado que o usuário pediu expressamente para enviar. O relato deve omitir conteúdo de conversas, dados de contatos, anexos, credenciais e logs brutos.
+
+Após gravar o feedback, a ferramenta retorna `feedbackId` e `status: "submitted"` em `structuredContent.data` e na representação textual do resultado. A resposta de sucesso contém somente a referência e o estado do envio. Enquanto o registro existir, a mesma chave na mesma conta devolve a referência original se a categoria e o texto normalizado coincidirem. Se algum deles divergir, a chamada retorna um conflito em `data.error` e preserva o envio original. Se a resposta da escrita for incerta, reutilize a mesma chave, categoria e mensagem ao repetir a chamada. Argumentos inválidos retornam o erro textual de validação do MCP antes da escrita.
 
 ## Busca e paginação
 

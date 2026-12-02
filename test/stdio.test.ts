@@ -93,7 +93,14 @@ it('serves the shared tools and resources with a persistent default connection o
   }
   const first = await open();
   expect(first.client.getServerCapabilities()).not.toHaveProperty('events');
-  expect((await first.client.listTools()).tools.map((tool) => tool.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message']);
+  const { tools } = await first.client.listTools();
+  expect(tools.map((tool) => tool.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message', 'submit_feedback']);
+  expect(tools.find(tool => tool.name === 'submit_feedback')?.description).toContain('local WaPilot development database');
+  const feedback = { name: 'submit_feedback', arguments: { category: 'general', message: 'Local feedback fixture', idempotencyKey: 'fc7cf6fd-4c45-4e7b-8970-38ecfa1b311e' } };
+  const requestsBeforeFeedback = requests.length;
+  const submitted = await first.client.callTool(feedback);
+  expect(submitted.structuredContent).toEqual({ data: { feedbackId: expect.any(String), status: 'submitted' } });
+  expect(requests).toHaveLength(requestsBeforeFeedback);
   const resources = await first.client.listResources();
   expect(resources.resources.map(resource => resource.uri)).toEqual(['ui://wapilot/send-receipt-v3.html']);
   expect((await first.client.readResource({ uri: resources.resources[0].uri })).contents).toHaveLength(1);
@@ -132,6 +139,7 @@ it('serves the shared tools and resources with a persistent default connection o
   const keyBefore = await readFile(resolve(state, 'encryption.key'), 'utf8');
   expect(Buffer.from(keyBefore, 'base64url').byteLength).toBe(32);
   const second = await open();
+  expect((await second.client.callTool(feedback)).structuredContent).toEqual(submitted.structuredContent);
   const reopened = await second.client.callTool({ name: "search_connections", arguments: { options: {  } } });
   expect((reopened.structuredContent as { data: { items: Array<{ id: string }> } }).data.items.map((item) => item.id)).toEqual([connections[0].id]);
   expect((await second.client.callTool({ name: "search_connections", arguments: { options: { include: ["status"] } } })).isError).not.toBe(true);
@@ -146,6 +154,7 @@ it('serves the shared tools and resources with a persistent default connection o
   expect((await readOnlySession.client.listTools()).tools.map(tool => tool.name)).toContain('update_message');
   const forbidden = await readOnlySession.client.callTool(messageUpdate);
   expect(forbidden).toMatchObject({ isError: true, structuredContent: { data: { error: { code: 'insufficient_scope' } } } });
+  expect(await readOnlySession.client.callTool(feedback)).toMatchObject({ isError: true, structuredContent: { data: { error: { code: 'insufficient_scope' } } } });
   await readOnlySession.close();
   expect(await readFile(resolve(state, 'encryption.key'), 'utf8') === keyBefore).toBe(true);
   const { getPlatformProxy } = await import('wrangler');
@@ -178,6 +187,18 @@ it('serves the shared tools and resources with a persistent default connection o
   expect(changedInstance.code).toBe(1);
   expect(changedInstance.stderr).toContain('configuração diverge');
   expect(requests.filter((request) => !request.startsWith('GET '))).toEqual(['/message/actions', ...expectedSendPaths].map(path => `POST ${path}`));
+
+  reportedInstance = 'local-instance';
+  const feedbackSession = await open();
+  const feedbackProxy = await getPlatformProxy<{ DB: D1Database }>({ configPath: resolve(workspace, 'wrangler.jsonc'), environment: 'stdio', remoteBindings: false, envFiles: [], persist: { path: resolve(state, 'bindings/v3') } });
+  try {
+    await feedbackProxy.env.DB.prepare('DELETE FROM whatsapp_connections').run();
+    const result = await feedbackSession.client.callTool({ ...feedback, arguments: { ...feedback.arguments, idempotencyKey: 'adb5cba8-6b30-475f-9cc4-2e2d49a3e164' } });
+    expect(result.structuredContent).toMatchObject({ data: { feedbackId: expect.any(String), status: 'submitted' } });
+  } finally {
+    await feedbackProxy.dispose();
+    await feedbackSession.close();
+  }
 }, 60_000);
 
 async function failedSetup(env: Record<string, string>, endInput = false, workspace?: string) {

@@ -157,6 +157,16 @@ curl -i https://app.wapilot.com.br/.well-known/oauth-protected-resource/mcp
 
 O teste com um cliente real MCP e qualquer envio WhatsApp dependem da autenticação do cliente e de uma conexão Evolution Go real. Não execute envio real sem destinatário e conteúdo definidos.
 
+## Feedback ao WaPilot
+
+`submit_feedback` usa o binding D1 e o agendamento já configurados e dispensa segredos adicionais. A migration aditiva `0017_product_feedback.sql` cria a tabela `product_feedback`.
+
+1. Rode `npm run check` e `npx wrangler deploy --dry-run` antes da publicação.
+2. Em uma publicação autorizada, confira o banco de destino e a lista de migrations pendentes. Aplique e confirme `0017_product_feedback.sql` antes de publicar o Worker que anuncia `submit_feedback`.
+3. Atualize o catálogo do cliente MCP e confira a ferramenta em `tools/list`. Verifique a oferta para um recurso ausente, a recusa do usuário e o encaminhamento de uma falha temporária para a recuperação da ferramenta. Com autorização para gravar no ambiente de destino, use uma conta de teste ativa e feedback sintético aprovado. Confira a referência devolvida e a linha no D1. Repita com a mesma chave e os mesmos dados para confirmar a referência original.
+
+Para revisar feedback, use a interface privada do D1 com acesso operacional autorizado. Filtre pela referência do envio ou por data, usando os campos `id`, `category`, `created_at` e `expires_at`. Leia `message` na sessão privada quando precisar avaliar o relato. Os registros expiram após 90 dias e são removidos na próxima execução bem-sucedida da limpeza agendada. Consulte o [contrato da ferramenta](TOOLS.md#feedback-ao-wapilot).
+
 ## Configuração da leitura de PDFs
 
 `get_message` com `options.include: ["document-text"]` em PDF usa o binding `AI` já declarado no `wrangler.jsonc`, pelo método `toMarkdown`, sem nova chave ou serviço de OCR. Configure `DOCUMENT_STORAGE_ORIGINS` com origens HTTPS exatas aprovadas para PDFs; essa allowlist é independente das de áudio e imagem e exclui a origem de `EVOLUTION_BASE_URL`. Sem configuração válida, o download falha fechado. A alteração de configuração só entra em produção após publicação autorizada.

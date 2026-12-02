@@ -80,7 +80,7 @@ describe('initial OAuth consent', () => {
     expect(html).toContain('acesso ao <strong>WaPilot</strong>');
     expect(html).not.toMatch(/evolution/i);
     expect(html).toContain('Consultar seus dados do WhatsApp');
-    expect(html).toContain('Enviar mensagens e executar ações autorizadas');
+    expect(html).toContain('Enviar mensagens, executar ações autorizadas e enviar feedback ao WaPilot');
     expect(html).toContain('Continuar conectado quando você não estiver usando o app');
 
     const approved = await decide('allow');

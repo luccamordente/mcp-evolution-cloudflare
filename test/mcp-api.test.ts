@@ -34,8 +34,8 @@ beforeEach(async () => {
   fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ jsonapi: { version: '1.1' }, data: resource }));
 });
 afterEach(async () => { vi.restoreAllMocks(); await local.dispose(); });
-it('publishes the eight shared MCP tools and the send receipt resource', async () => {
-  expect((await rpc('tools/list')).tools?.map(t => t.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message']);
+it('publishes the shared MCP tools and the send receipt resource', async () => {
+  expect((await rpc('tools/list')).tools?.map(t => t.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message', 'submit_feedback']);
   const resources = await rpc('resources/list');
   expect(resources.resources).toEqual([expect.objectContaining({ uri: 'ui://wapilot/send-receipt-v3.html' })]);
 });

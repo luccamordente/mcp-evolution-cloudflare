@@ -204,30 +204,77 @@ it('starts replacement coverage at activation and excludes messages from the gap
   const owner = await fixture.issue({ email: 'activity-gap@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
   const native = subscription('replacement', { conversationIds: [group] });
-  const start = Date.now();
+  const original = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
+  expect(original.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  const cancelled = await fixture.rpc(owner.accessToken, 'events/unsubscribe', {
+    name: native.name, arguments: native.arguments, delivery: { mode: 'webhook', url: native.delivery.url },
+  });
+  expect(cancelled.body).toMatchObject({ result: expect.any(Object) });
 
+  const gapAt = Date.now() - 1;
+  await emit(hook, 'gap-observed', { at: gapAt });
   try {
-    await fixture.clock(start);
-    const original = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
-    expect(original.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
-    const cancelled = await fixture.rpc(owner.accessToken, 'events/unsubscribe', {
-      name: native.name, arguments: native.arguments, delivery: { mode: 'webhook', url: native.delivery.url },
-    });
-    expect(cancelled.body).toMatchObject({ result: expect.any(Object) });
-
-    await fixture.clock(start + 100);
-    await emit(hook, 'gap-observed', { at: start + 100 });
-    await fixture.clock(start + 200);
+    await fixture.clock(gapAt);
     const replacement = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
     expect(replacement.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
 
-    await emit(hook, 'gap-observed', { at: start + 200 });
-    await emit(hook, 'gap-delayed', { at: start + 100 });
-    await emit(hook, 'after-replacement', { at: start + 200 });
+    await emit(hook, 'gap-observed');
+    await emit(hook, 'gap-delayed', { at: gapAt });
+    await emit(hook, 'after-replacement');
     await drain();
 
     expect(eventsAt(native.delivery.url).map(event => event.data.messageId)).toEqual(['after-replacement']);
   } finally {
     await fixture.clock();
   }
+});
+
+it('publishes only the matching subscription still active when fanout is stored', async () => {
+  const owner = await fixture.issue({ email: 'activity-fanout-expiry@example.test' });
+  const hook = await fixture.webhook(owner.connections[0]);
+  const expired = subscription('expired-at-fanout', { conversationIds: [group] });
+  const control = subscription('active-at-fanout', { conversationIds: [group] });
+  const ingressAt = Date.now() - 1_000;
+  const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', expired);
+  expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  expect((await fixture.rpc(owner.accessToken, 'events/subscribe', control)).body)
+    .toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  const expiresAt = Date.now();
+  await fixture.db.prepare('UPDATE event_subscriptions SET expires_at = ? WHERE id = ?')
+    .bind(expiresAt, registered.body.result.id).run();
+
+  try {
+    await fixture.clock(ingressAt);
+    await emit(hook, 'matching-at-fanout', { at: expiresAt });
+    expect(fixture.published).toHaveLength(1);
+    await drain();
+    expect(eventsAt(expired.delivery.url)).toEqual([]);
+    expect(eventsAt(control.delivery.url).map(event => event.data.messageId)).toEqual(['matching-at-fanout']);
+  } finally {
+    await fixture.clock();
+  }
+});
+
+it('renews and cancels equivalent keywords whose case normalization expands past 100 points', async () => {
+  const owner = await fixture.issue({ email: 'activity-expanded-filter@example.test' });
+  const hook = await fixture.webhook(owner.connections[0]);
+  const original = subscription('expanded-keyword', { conversationIds: [group], keywords: ['A'.repeat(99) + 'İ'] });
+  const equivalent = subscription('expanded-keyword', { conversationIds: [group], keywords: ['a'.repeat(99) + 'İ'] });
+  const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', original);
+  expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  expect((await fixture.rpc(owner.accessToken, 'events/subscribe', equivalent)).body)
+    .toMatchObject({ result: { id: registered.body.result.id } });
+
+  const text = 'a'.repeat(99) + 'i\u0307';
+  await emit(hook, 'expanded-filter-match', { text });
+  await drain();
+  const cancelled = await fixture.rpc(owner.accessToken, 'events/unsubscribe', {
+    name: equivalent.name,
+    arguments: equivalent.arguments,
+    delivery: { mode: 'webhook', url: equivalent.delivery.url },
+  });
+  expect(cancelled.body).toMatchObject({ result: expect.any(Object) });
+  await emit(hook, 'expanded-filter-after-cancellation', { text });
+  await drain();
+  expect(eventsAt(original.delivery.url).map(event => event.data.messageId)).toEqual(['expanded-filter-match']);
 });

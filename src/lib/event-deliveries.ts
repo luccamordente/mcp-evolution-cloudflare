@@ -72,7 +72,7 @@ function notification(connectionId:string, item:Record<string,unknown>) {
   });
   return {
     direction: meta.fromMe ? 'outbound' as const : 'inbound' as const,
-    previewEligible: !meta.fromMe && (format === 'text/plain' ? hasText : previewFormat.test(format)),
+    legacyPreviewEligible: !meta.fromMe && (format === 'text/plain' ? hasText : previewFormat.test(format)),
     content: typeof body.text === 'string' ? body.text : '',
     mentions: Array.isArray(meta.mentions) ? meta.mentions.filter(value => text(value, 200)) : undefined,
     attachments,
@@ -159,7 +159,7 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
       d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
-      ${message.previewEligible ? '' : "AND (s.event_name = 'message.activity' OR d.delivery_mode = 'managed')"}
+      ${message.legacyPreviewEligible ? '' : "AND (s.event_name = 'message.activity' OR d.delivery_mode = 'managed')"}
       AND ${readyCallback} AND (
         (s.event_name = 'message.received' AND s.destination_id IS NULL
           AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
@@ -213,6 +213,7 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
       ? JSON.stringify({ eventId, name: 'message.activity', timestamp: data.timestamp, data: { ...preview, event: messageEvent, direction }, cursor: null })
       : null;
     const statements=[env.DB.prepare('INSERT OR IGNORE INTO event_sources (id,connection_id,message_id,received_at,expires_at) VALUES (?,?,?,?,?)').bind(source,connection.id,data.messageId,now,now+DAY)];
+    const fanoutAt = Date.now();
     for (const sub of selected) {
       const isManaged = sub.delivery_mode === 'managed';
       const rejected = isManaged && oversized;
@@ -221,12 +222,14 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
         (id,source_id,subscription_id,event_id,body,state,result_code,received_at,deadline_at,expires_at,next_attempt_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ? AND s.connection_id = source.connection_id
         JOIN users u ON u.id = s.user_id JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = u.id ${destinationJoin}
-        WHERE source.id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ? AND u.status = 'active'
+        WHERE source.id = ? AND s.state = 'active'
+        AND s.expires_at > MAX(?, CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER))
+        AND s.activated_at <= ? AND u.status = 'active'
         AND COALESCE(d.delivery_mode, 'native') = ? AND ${readyCallback}
         AND s.event_name = ? AND s.arguments_json = ? AND (s.destination_id IS NULL OR d.conversation_ids = ?)
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
         .bind(crypto.randomUUID(),source,sub.id,eventId,rejected ? null : body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
-          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,sub.event_name,sub.arguments_json,sub.conversation_ids,now));
+          now,now+HOUR,now+DAY,now,sub.id,source,fanoutAt,occurred,sub.delivery_mode,callbackHost,now,sub.event_name,sub.arguments_json,sub.conversation_ids,now));
     }
     await env.DB.batch(statements);
     const selectedAt = Date.now();

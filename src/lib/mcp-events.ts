@@ -184,8 +184,8 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
     if (!await eventAuthorizationValid(env.DB,oauth,owner,connectionId)) throw new ProtocolError(-32003,'WaPilot access is no longer available.');
     const now = Date.now(), expires = now+Math.min(input.ttlMs ?? lifetime,lifetime);
     if (!row) {
-      await env.DB.prepare(`INSERT OR IGNORE INTO event_subscriptions (id,user_id,provider_user_id,grant_id,client_id,resource,principal_key,connection_id,event_name,arguments_json,callback_url,state,expires_at)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?, 'pending',? WHERE NOT EXISTS (SELECT 1 FROM event_subscription_stops WHERE subscription_id = ?)`)
+      await env.DB.prepare(`INSERT OR IGNORE INTO event_subscriptions (id,user_id,provider_user_id,grant_id,client_id,resource,principal_key,connection_id,event_name,arguments_json,conversation_id,callback_url,state,expires_at)
+        SELECT ?,?,?,?,?,?,?,?,?,?, '', ?, 'pending',? WHERE NOT EXISTS (SELECT 1 FROM event_subscription_stops WHERE subscription_id = ?)`)
         .bind(id,owner.userId,owner.providerUserId,owner.grantId,owner.clientId,owner.resource,principalKey,connectionId,activityEvent,argumentsJson,input.delivery.url,expires,id).run();
       row = await lookup.first<SubscriptionRow>();
     }
@@ -211,19 +211,24 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
     }
     if (!await eventAuthorizationValid(env.DB,oauth,owner,connectionId)) throw new ProtocolError(-32003,'WaPilot access is no longer available.');
     const hash = await sha256(input.delivery.secret), encrypted = await encryptToken(input.delivery.secret,env.TOKEN_ENCRYPTION_KEY);
-    const activatedAt = Date.now();
-    if (activatedAt >= expires) throw callbackError('timeout');
-    const result = await env.DB.prepare(`UPDATE event_subscriptions SET state = 'active',
-      encrypted_previous_secret = CASE WHEN state != 'active' OR expires_at <= ? THEN NULL WHEN secret_hash != ? THEN encrypted_secret WHEN previous_secret_until > ? THEN encrypted_previous_secret ELSE NULL END,
-      previous_secret_until = CASE WHEN state != 'active' OR expires_at <= ? THEN NULL WHEN secret_hash != ? THEN ? WHEN previous_secret_until > ? THEN previous_secret_until ELSE NULL END,
-      encrypted_secret = ?, secret_hash = ?, verified_until = ?, expires_at = ?,
-      activated_at = CASE WHEN state = 'active' AND expires_at > ? THEN activated_at ELSE ? END, version = version+1
+    const activationRequestedAt = Date.now();
+    if (activationRequestedAt >= expires) throw callbackError('timeout');
+    // Use the statement clock for legacy renewal eligibility and the start of new coverage.
+    const result = await env.DB.prepare(`WITH activation_clock (instant) AS (
+      SELECT MAX(?, CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER))
+    )
+      UPDATE event_subscriptions SET state = 'active',
+      encrypted_previous_secret = CASE WHEN state != 'active' OR expires_at <= instant THEN NULL WHEN secret_hash != ? THEN encrypted_secret WHEN previous_secret_until > instant THEN encrypted_previous_secret ELSE NULL END,
+      previous_secret_until = CASE WHEN state != 'active' OR expires_at <= instant THEN NULL WHEN secret_hash != ? THEN instant + ? WHEN previous_secret_until > instant THEN previous_secret_until ELSE NULL END,
+      encrypted_secret = ?, secret_hash = ?, verified_until = COALESCE(?, instant + ?), expires_at = ?,
+      activated_at = CASE WHEN state = 'active' AND expires_at > instant THEN activated_at ELSE instant END, version = version+1
+      FROM activation_clock
       WHERE id = ? AND state != 'revoked' AND (version = ? OR (state = 'active' AND secret_hash = ?))
-      AND (? = 0 OR (state = 'active' AND expires_at > ?))
+      AND instant < ? AND (? = 0 OR (state = 'active' AND expires_at > instant))
       AND EXISTS (SELECT 1 FROM users u JOIN whatsapp_connections c ON c.user_id = u.id WHERE u.id = event_subscriptions.user_id AND u.status = 'active' AND c.id = event_subscriptions.connection_id)
-      AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = event_subscriptions.user_id AND r.grant_id = event_subscriptions.grant_id AND r.expires_at > ?)
+      AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = event_subscriptions.user_id AND r.grant_id = event_subscriptions.grant_id AND r.expires_at > instant)
       AND NOT EXISTS (SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id = event_subscriptions.id)`)
-      .bind(activatedAt,hash,activatedAt,activatedAt,hash,activatedAt+EVENT_SECRET_ROTATION_MS,activatedAt,encrypted,hash,cached?.verified_until ?? activatedAt+verificationLifetime,expires,activatedAt,activatedAt,id,row.version,hash,legacy ? 1 : 0,activatedAt,activatedAt).run();
+      .bind(activationRequestedAt,hash,hash,EVENT_SECRET_ROTATION_MS,encrypted,hash,cached?.verified_until ?? null,verificationLifetime,expires,id,row.version,hash,expires,legacy ? 1 : 0).run();
     if (!result.meta.changes) {
       if (await eventSubscriptionStopped(env.DB, owner.userId, id)) throw stopped();
       throw callbackError('superseded');

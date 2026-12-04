@@ -20,26 +20,32 @@ export const managedWebhookFilterSchema = z.strictObject({ connectionId: z.uuid(
 export const messageActivityEvents = ['message.received', 'message.sent'] as const;
 const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2)
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
-const storedActivitySchema = z.strictObject({
+const activityFilterSchema = z.strictObject({
   connectionId: z.uuid().optional().describe('Omit to fix the current default connection on first subscription.'),
   ...messageFilterFields,
+});
+const storedActivitySchema = activityFilterSchema.extend({
+  // The input cap applies before Unicode normalization, which can expand a phrase.
+  keywords: z.array(z.string().min(1)).min(1).max(20).optional(),
   events: activityEventsSchema,
 });
-export const messageActivityArgumentsSchema = storedActivitySchema.extend({
+export const messageActivityArgumentsSchema = activityFilterSchema.extend({
   events: activityEventsSchema.optional().meta({
     uniqueItems: true, default: [...messageActivityEvents],
     description: 'Choose which message events to monitor. Omit to monitor both received and sent messages.',
   }),
 });
 
+// Count a surrogate pair once even in clients that compile JSON Schema patterns without the u flag.
+const surrogatePair = String.raw`[\uD800-\uDBFF][\uDC00-\uDFFF]`;
+const codePoint = String.raw`(?:${surrogatePair}|(?!${surrogatePair})[\s\S])`;
+const trimmedKeywordPattern = String.raw`^\s*(?=\S)${codePoint}{0,99}(?=\S)${codePoint}\s*$`;
+
 export const messageActivityArgumentsJsonSchema = z.toJSONSchema(messageActivityArgumentsSchema, {
   io: 'input',
   override({ zodSchema, jsonSchema }) {
     if (zodSchema !== keyword) return;
-    // JSON Schema length counts code points without relying on a regex flag.
-    delete jsonSchema.pattern;
-    jsonSchema.minLength = 1;
-    jsonSchema.maxLength = 100;
+    jsonSchema.pattern = trimmedKeywordPattern;
   },
 });
 
@@ -63,23 +69,23 @@ function canonicalKeyword(value: string): string {
 
 const sortedUnique = (values: string[]) => [...new Set(values)].sort();
 
-function canonicalMessageFilters(filter: MessageFilters): MessageFilters {
+function canonicalMessageFilters(filter: MessageFilters, normalizeKeyword: (value: string) => string): MessageFilters {
   return {
     conversationIds: sortedUnique(filter.conversationIds.map(canonicalWebhookConversation)),
-    ...(filter.keywords && { keywords: sortedUnique(filter.keywords.map(canonicalKeyword)) }),
+    ...(filter.keywords && { keywords: sortedUnique(filter.keywords.map(normalizeKeyword)) }),
     ...(filter.mentions && { mentions: sortedUnique(filter.mentions.map(canonicalWebhookConversation)) }),
   };
 }
 
 export function canonicalManagedWebhookFilter(filter: ManagedWebhookFilter): ManagedWebhookFilter {
-  return { connectionId: filter.connectionId, ...canonicalMessageFilters(filter) };
+  return { connectionId: filter.connectionId, ...canonicalMessageFilters(filter, canonicalKeyword) };
 }
 
 export function canonicalMessageActivityArguments(input: z.infer<typeof messageActivityArgumentsSchema>) {
   const { connectionId, events, ...filter } = input;
   return {
     ...(connectionId && { connectionId }),
-    ...canonicalMessageFilters(filter),
+    ...canonicalMessageFilters(filter, foldKeyword),
     events: events ? [...events].sort() : [...messageActivityEvents],
   };
 }
@@ -90,7 +96,7 @@ export function readActivityFilter(json: string, connectionId: string) {
     if (!parsed.success) return undefined;
     const { connectionId: explicitConnection, events, ...filter } = parsed.data;
     if (explicitConnection !== undefined && explicitConnection !== connectionId) return undefined;
-    return { filter: canonicalManagedWebhookFilter({ connectionId, ...filter }), events };
+    return { filter: { connectionId, ...canonicalMessageFilters(filter, foldKeyword) }, events };
   } catch {
     return undefined;
   }

@@ -41,11 +41,19 @@ it('discovers only message.activity through authenticated stateless MCP on the p
     inputSchema:{required:['conversationIds'],additionalProperties:false,properties:{
       conversationIds:{minItems:1,maxItems:25},
       events:{minItems:1,maxItems:2,uniqueItems:true,default:['message.received','message.sent']},
-      keywords:{minItems:1,maxItems:20,items:{maxLength:100}},
+      keywords:{minItems:1,maxItems:20,items:{type:'string'}},
       mentions:{minItems:1,maxItems:20},
     }},
     payloadSchema:{properties:{event:{enum:['message.received','message.sent']},direction:{enum:['inbound','outbound']}}},
   });
+  const keyword = catalog.body.result.events[0].inputSchema.properties.keywords.items;
+  for (const flags of ['', 'u']) {
+    const pattern = new RegExp(keyword.pattern, flags);
+    expect(pattern.test('  ' + '🌱'.repeat(100) + '\n')).toBe(true);
+    expect(pattern.test('🌱'.repeat(101))).toBe(false);
+    expect(pattern.test(' \t')).toBe(false);
+  }
+  expect(keyword.maxLength).toBeUndefined();
   expect(catalog.body.result.events[0].description).toMatch(/starts when .* activated/);
   expect(catalog.body.result.events[0].description).not.toContain('search_messages');
 });
@@ -439,6 +447,26 @@ it('cannot renew a migrated legacy subscription that expires during callback ver
     expect((await legacy.rpc(owner.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32602});
   } finally {
     finishVerification?.();
+    await legacy.runtime.dispose();
+  }
+});
+
+it('rejects a legacy renewal when D1 has passed expiry and the Worker clock has not', async () => {
+  const legacy = await eventRuntime(async request => {
+    const {body} = await request.json() as {body:string};
+    return Response.json({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})});
+  },'0018_managed_webhook_filters.sql');
+  try {
+    const owner = await legacy.issue();
+    const now = Date.now();
+    const url = callback+'/legacy-expired-at-write';
+    await seedLegacyMcpEventSubscription(legacy,owner,{url,secret,expiresAt:now-1000,activatedAt:now-5000});
+    await legacy.migrate('0018_managed_webhook_filters.sql','0019_message_activity.sql');
+    await legacy.clock(now-2000);
+    const input = {name:'message.received',delivery:{mode:'webhook',url,secret}};
+    expect((await legacy.rpc(owner.accessToken,'events/subscribe',input)).body.error)
+      .toMatchObject({code:-32015,data:{reason:'superseded'}});
+  } finally {
     await legacy.runtime.dispose();
   }
 });

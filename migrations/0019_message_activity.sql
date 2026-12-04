@@ -25,7 +25,8 @@ CREATE TABLE event_subscriptions_new (
     (destination_id IS NULL AND length(callback_url) > 0)
     OR (destination_id IS NOT NULL AND callback_url = '' AND conversation_id IS NOT NULL AND length(trim(conversation_id)) > 0 AND encrypted_secret IS NULL)
   ),
-  CHECK (event_name != 'message.activity' OR (destination_id IS NULL AND conversation_id IS NULL))
+  -- A previous Worker treats NULL as connection-wide. It cannot match an empty conversation ID.
+  CHECK (event_name != 'message.activity' OR (destination_id IS NULL AND conversation_id IS ''))
 );
 INSERT INTO event_subscriptions_new (
   id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id,

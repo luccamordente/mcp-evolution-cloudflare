@@ -309,13 +309,21 @@ it('shows subscription details and delivery results for the selected connection'
     authorization: 'unavailable',
     expiresAt: null,
   };
+  const activity = {
+    ...item,
+    id: 'sub_' + 'c'.repeat(64),
+    appName: 'Fixture message activity',
+    deliveryKind: 'signed',
+    eventName: 'message.activity',
+    conversationIds: ['120000000000000002@g.us', '5511888888888'],
+  };
   const subscriptionPath = '/connections/api/connections/one/subscriptions';
   let stopped = false;
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     switch (String(input)) {
       case '/connections/data': return Response.json({ connections: [connected, next] });
       case '/connections/authorizations': return Response.json({ authorizations: [] });
-      case subscriptionPath: return Response.json({ subscriptions: stopped ? [filtered] : [item, filtered] });
+      case subscriptionPath: return Response.json({ subscriptions: stopped ? [filtered, activity] : [item, filtered, activity] });
       case subscriptionPath + '?recent=1':
         return Response.json({ subscriptions: [{ ...item, state: 'cancelled', endedAt: new Date().toISOString() }] });
       case '/connections/api/connections/two/subscriptions': return Response.json({ subscriptions: [] });
@@ -337,7 +345,7 @@ it('shows subscription details and delivery results for the selected connection'
     const { document } = dom.window;
     const section = document.querySelector('#subscriptions')!;
     await vi.waitFor(() => expect(section.querySelector('.subscription-name')?.textContent).toBe(item.appName));
-    const [row, filteredRow] = section.querySelectorAll<HTMLDetailsElement>('#subscription-current details');
+    const [row, filteredRow, activityRow] = section.querySelectorAll<HTMLDetailsElement>('#subscription-current details');
     const summary = row.querySelector('summary')!;
     expect(row.open).toBe(false);
     expect(summary.querySelector('.subscription-meta')?.textContent).toBe('Todas as conversas');
@@ -346,6 +354,11 @@ it('shows subscription details and delivery results for the selected connection'
     expect(summary.querySelector('time')?.dateTime).toBe(item.expiresAt);
     expect(summary.textContent).not.toContain(item.callbackUrl);
     expect(filteredRow.querySelector('summary')?.textContent).toContain('2 conversas');
+    expect(activityRow.querySelector('summary')?.textContent).toContain('2 conversas específicas');
+    const activityFacts = activityRow.querySelector('.subscription-facts')!;
+    expect(activityFacts.textContent).toContain('Nova mensagem');
+    const conversations = Array.from(activityFacts.querySelectorAll('dt')).find(term => term.textContent === 'Conversas');
+    expect(conversations?.nextElementSibling?.textContent).toBe(activity.conversationIds.join(', '));
     expect(filteredRow.querySelector('.subscription-status.is-warning')?.textContent).toBe('Autorização não verificada');
     expect(filteredRow.querySelector('.subscription-timing')?.textContent).toBe('Sem expiração');
     expect(fetcher.mock.calls.some(([path]) => path === subscriptionPath + '/' + item.id)).toBe(false);

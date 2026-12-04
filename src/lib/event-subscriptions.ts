@@ -1,6 +1,6 @@
 import type { GrantSummary, OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { authorizationClientName } from './authorizations';
-import { readManagedWebhookFilter } from './managed-webhook-filter';
+import { readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
@@ -16,11 +16,12 @@ type Cursor = { time: number; id: string };
 type Scope = { userId: string; connectionId: string };
 type SubscriptionDelivery =
   | { deliveryKind: 'signed'; callbackUrl: string; conversationId: string | null }
+  | { deliveryKind: 'signed'; callbackUrl: string; conversationIds: string[] }
   | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null; conversationIds: string[] };
 type SubscriptionRecord = EventPrincipal & {
   id: string;
   connectionId: string;
-  eventName: 'message.received';
+  eventName: 'message.received' | 'message.activity';
   conversationId: string | null;
   argumentsJson: string;
   callbackUrl: string;
@@ -153,7 +154,13 @@ export async function describeEventSubscriptions(rows: SubscriptionRecord[], oau
           ? { label: row.destinationLabel, hostname: row.destinationHostname } : null,
         conversationIds: readManagedWebhookFilter(row.argumentsJson)?.conversationIds ?? [],
       }
-      : { deliveryKind: 'signed', callbackUrl: row.callbackUrl, conversationId: row.conversationId };
+      : {
+        deliveryKind: 'signed',
+        callbackUrl: row.callbackUrl,
+        ...(row.eventName === 'message.activity'
+          ? { conversationIds: readActivityFilter(row.argumentsJson, row.connectionId)?.filter.conversationIds ?? [] }
+          : { conversationId: row.conversationId }),
+      };
     return {
       id: row.id, appName: clients.get(row.clientId) ?? 'Aplicativo não identificado', authorizationId: row.grantId,
       ...delivery,

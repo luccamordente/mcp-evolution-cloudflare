@@ -5,7 +5,7 @@ import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
-import { matchesMessageFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
+import { effectiveWebhookEvents, matchesMessageFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 const MAX_EVENT_BODY_BYTES = 256 * 1024;
@@ -198,7 +198,11 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
         const filter = row.event_name === 'message.activity'
           ? readActivityFilter(row.arguments_json, row.connection_id)
           : readManagedWebhookFilter(row.arguments_json);
-        if (!filter || !matchesMessageFilter(filter, filterInput)) continue;
+        if (!filter) continue;
+        const effectiveFilter = row.delivery_mode === 'legacy'
+          ? { ...filter, events: effectiveWebhookEvents(filter.events, false) }
+          : filter;
+        if (!matchesMessageFilter(effectiveFilter, filterInput)) continue;
       }
       if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
       else if (row.delivery_mode === 'managed') {
@@ -227,7 +231,9 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
           callback = { body, oversized: new TextEncoder().encode(body).byteLength > MAX_EVENT_BODY_BYTES };
         } else {
           preview ??= previewData(message);
-          const body = JSON.stringify({ eventId, name, timestamp, data: preview, cursor: null });
+          const body = format === 'legacy'
+            ? JSON.stringify({ eventId, name, type: messageEvent, timestamp, data: { ...preview, direction }, cursor: null })
+            : JSON.stringify({ eventId, name, timestamp, data: preview, cursor: null });
           callback = { body, oversized: false };
         }
         callbackBodies.set(format, callback);

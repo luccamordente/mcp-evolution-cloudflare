@@ -219,6 +219,27 @@ it('advertises the full message data contract in events/list', async () => {
   expect(payloadSchema.properties).not.toHaveProperty('previewTruncated');
 });
 
+it('advertises the same message filters in both catalogs', async () => {
+  const owner = await fixture.issue();
+  const tools = await fixture.rpc(owner.accessToken, 'tools/list');
+  const events = await fixture.rpc(owner.accessToken, 'events/list');
+  const { inputSchema } = tools.body.result.tools.find((entry: { name: string }) => entry.name === tool);
+  const subscribe = (inputSchema.oneOf ?? inputSchema.anyOf).find(
+    (entry: { properties: { operation: { const: string } } }) => entry.properties.operation.const === 'subscribe',
+  );
+  const { $schema, ...native } = events.body.result.events[0].inputSchema;
+  expect(subscribe.properties.filter).toEqual(native);
+  const pattern = new RegExp(native.properties.keywords.items.pattern);
+  expect(pattern.test(' ' + '🌱'.repeat(100) + ' ')).toBe(true);
+  expect(pattern.test('🌱'.repeat(101))).toBe(false);
+  expect(pattern.test('   ')).toBe(false);
+  const conversations = new RegExp(native.properties.conversationIds.items.pattern);
+  const mentions = new RegExp(native.properties.mentions.items.pattern);
+  expect(conversations.test(' 1234@g.us ')).toBe(true);
+  expect(mentions.test(' ' + '1'.repeat(200) + ' ')).toBe(true);
+  expect(mentions.test('1'.repeat(201))).toBe(false);
+});
+
 it('delivers exactly 256 KiB and records an oversized native notification without sending it', async () => {
   const owner = await fixture.issue();
   const connectionId = owner.connections[0];
@@ -336,16 +357,26 @@ it('publishes only the matching subscription still active when fanout is stored'
   }
 });
 
-it('renews and cancels equivalent keywords whose case normalization expands past 100 points', async () => {
+it('renews and cancels equivalent keywords on both paths when case normalization expands past 100 points', async () => {
   const owner = await fixture.issue({ email: 'activity-expanded-filter@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
   const filter = { connectionId: owner.connections[0], conversationIds: [group] };
   const original = subscription('expanded-keyword', { ...filter, keywords: ['A'.repeat(99) + 'İ'] });
   const equivalent = subscription('expanded-keyword', { ...filter, keywords: ['a'.repeat(99) + 'İ'] });
+  const url = 'https://' + routineHost + '/automations/webhook/expanded-keyword';
+  const call = (args: Record<string, unknown>) => fixture.rpc(
+    owner.accessToken, 'tools/call', { name: tool, arguments: args }, { 'Mcp-Name': tool },
+  );
   const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', original);
   expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
   expect((await fixture.rpc(owner.accessToken, 'events/subscribe', equivalent)).body)
     .toMatchObject({ result: { id: registered.body.result.id } });
+
+  const webhooks = await Promise.all([original, equivalent].map(({ arguments: filter }) => call({
+    operation: 'subscribe', url, filter,
+  })));
+  const subscriptionIds = webhooks.map(({ body }) => body.result.structuredContent.data.subscriptionId);
+  expect(subscriptionIds).toEqual([expect.stringMatching(/^sub_/), subscriptionIds[0]]);
 
   const text = 'a'.repeat(99) + 'i\u0307';
   await emit(hook, 'expanded-filter-match', { text });
@@ -356,7 +387,11 @@ it('renews and cancels equivalent keywords whose case normalization expands past
     delivery: { mode: 'webhook', url: equivalent.delivery.url },
   });
   expect(cancelled.body).toMatchObject({ result: expect.any(Object) });
+  expect((await call({ operation: 'unsubscribe', subscriptionId: subscriptionIds[0] })).body).toMatchObject({
+    result: { structuredContent: { data: { state: 'cancelled' } } },
+  });
   await emit(hook, 'expanded-filter-after-cancellation', { text });
   await drain();
   expect(eventsAt(original.delivery.url).map(event => event.data.messageId)).toEqual(['expanded-filter-match']);
+  expect(eventsAt(url).map(event => event.data.messageId)).toEqual(['expanded-filter-match']);
 });

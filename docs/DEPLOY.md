@@ -439,6 +439,8 @@ Após a troca de versão, confira se todas as assinaturas com destino gerenciado
 
 A #85 reutiliza o schema da migration `0019_message_activity.sql`. Execute migrations remotas e publicação somente na etapa de release autorizada.
 
-Destinos do canário que ainda usam o modo anterior ao webhook gerenciado mantêm o formato de prévia e a autenticação bearer. A transição de `name` também se aplica a eles.
+Destinos do canário que ainda usam o modo anterior ao webhook gerenciado mantêm a prévia e a autenticação bearer. Novas notificações trazem `name: "message.activity"`, `type` e `data.direction`. Assinaturas que omitem `events` ou listam as duas direções continuam recebendo somente entradas até a conversão. Confira a seleção efetiva na resposta da ferramenta e valide a mesma assinatura após convertê-la.
 
 Ao restaurar uma versão anterior à #85, verifique a cobertura das assinaturas com uma única direção. O leitor anterior ignora os registros com `filter.events`. Essas assinaturas voltam a selecionar mensagens quando o Worker compatível retorna ao tráfego. Registros que acompanham ambas as direções mantêm o filtro compatível com a revisão anterior.
+
+Use a revisão compatível para renovar webhooks com palavras-chave cuja normalização de caixa ultrapassa 100 pontos de código. Revisões anteriores calculam outro ID para novos registros desse caso e uma renovação pode criar uma segunda assinatura.

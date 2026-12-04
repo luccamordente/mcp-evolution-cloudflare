@@ -25,8 +25,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await fixture?.runtime.dispose(); });
 
-async function subscription(runtime = fixture) {
-  const email = crypto.randomUUID() + '@example.test';
+async function subscription(runtime = fixture, email = crypto.randomUUID() + '@example.test') {
   const owner = await runtime.issue({ email });
   const connectionId = owner.connections[0];
   const hook = await runtime.webhook(connectionId);
@@ -34,9 +33,9 @@ async function subscription(runtime = fixture) {
   return {
     owner, email, url, connectionId,
     async subscribe(keys: { signingKey?: string | null; senderKey?: string | null } = {}, ttlMs: number | null = null,
-      events?: ('message.received' | 'message.sent')[]) {
+      events?: ('message.received' | 'message.sent')[], keywords?: string[]) {
       const { body } = await runtime.rpc(owner.accessToken, 'tools/call', {
-        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: [conversationId], events }, ttlMs, ...keys },
+        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: [conversationId], events, keywords }, ttlMs, ...keys },
       }, { 'Mcp-Name': name });
       return body.result;
     },
@@ -422,7 +421,46 @@ it('keeps an unverified destination failure from replaying a potentially started
   }
 });
 
-it('changes only the name of the bearer-only preview callback and converts credentials in place', async () => {
+it('keeps the historical webhook ID and respects an owner stop after cleanup', async () => {
+  const { owner, email, url, connectionId, subscribe, emit } = await subscription(fixture, 'fixture-a@example.test');
+  const principal = {
+    userId: owner.userId, providerUserId: encodeURIComponent(email), grantId: owner.grantId,
+    clientId: owner.clientId, resource: 'https://mcp.invalid/mcp',
+  };
+  const principalKey = digest(principal);
+  const filter = { connectionId, conversationIds: [conversationId], keywords: ['A'.repeat(99) + 'İ'] };
+  const fingerprint = digest([principalKey, 'bearer', url, 'message.received', filter]);
+  const id = 'sub_' + fingerprint;
+  const destinationId = 'mcp_' + fingerprint;
+  await fixture.db.batch([
+    fixture.db.prepare(`INSERT INTO webhook_destinations
+      (id, user_id, connection_id, grant_id, label, url, hostname, conversation_ids, delivery_mode, bearer_enabled)
+      VALUES (?, ?, ?, ?, 'Webhook', ?, ?, ?, 'managed', 0)`)
+      .bind(destinationId, owner.userId, connectionId, owner.grantId, url, host, JSON.stringify([conversationId])),
+    fixture.db.prepare(`INSERT INTO event_subscriptions
+      (id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id, event_name,
+        arguments_json, conversation_id, callback_url, state, expires_at, activated_at, destination_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'message.received', ?, ?, '', 'active', ?, ?, ?)`)
+      .bind(id, owner.userId, principal.providerUserId, owner.grantId, owner.clientId, principal.resource, principalKey,
+        connectionId, JSON.stringify(filter), conversationId, Date.now() + 60_000, Date.now() - 60_000, destinationId),
+  ]);
+
+  expect(await subscribe({}, null, undefined, ['a'.repeat(99) + 'İ'])).toMatchObject({
+    structuredContent: { data: { subscriptionId: id, refreshBefore: null } },
+  });
+  const jobs = await emit(false, { content: { text: 'a'.repeat(99) + 'i\u0307' } });
+  expect(jobs).toHaveLength(1);
+  await fixture.queue(jobs);
+  expect(requests.at(-1)).toMatchObject({ url });
+
+  const path = '/api/connections/' + connectionId + '/subscriptions/' + id;
+  expect((await fixture.fetch(path, { method: 'DELETE' })).status).toBe(200);
+  expect((await fixture.scheduled(Date.now() + 86_400_100)).outcome).toBe('ok');
+  expect((await fixture.fetch(path)).status).toBe(404);
+  expect((await subscribe({}, null, undefined, ['a'.repeat(99) + 'İ'])).isError).toBe(true);
+});
+
+it('keeps the default bearer-only coverage inbound until conversion in place', async () => {
   const bindings = { WEBHOOK_ROUTINE_HOST: host, WEBHOOK_MANAGED_CANARY_GRANT_ID: 'different-grant' };
   const delivered: DeliveryRequest[] = [];
   const runtime = await eventRuntime(async request => {
@@ -433,7 +471,11 @@ it('changes only the name of the bearer-only preview callback and converts crede
     const watch = await subscription(runtime);
     const initial = await watch.subscribe({ senderKey });
     expect(initial.isError).toBeFalsy();
+    expect(initial.structuredContent.data.filter.events).toEqual(['message.received']);
     const id: string = initial.structuredContent.data.subscriptionId;
+    expect((await watch.subscribe({}, null, ['message.sent', 'message.received'])).structuredContent.data).toMatchObject({
+      subscriptionId: id, filter: { events: ['message.received'] },
+    });
     const activation = () => runtime.db.prepare('SELECT activated_at FROM event_subscriptions WHERE id = ?').bind(id).first('activated_at');
     const firstActivated = await activation();
     const at = Date.now() + 100;
@@ -447,28 +489,31 @@ it('changes only the name of the bearer-only preview callback and converts crede
       content: { text: 'Group document', media: { fileName: 'fixture.md' } },
     });
     expect(inbound).toHaveLength(1);
-    expect(outbound).toHaveLength(1);
+    expect(outbound).toEqual([]);
     await runtime.queue([...inbound, ...outbound, ...unsupported]);
-    expect(delivered).toEqual(Array.from({ length: 2 }, () => ({
+    expect(delivered).toEqual([{
       kind: 'bearer', url: watch.url, body: expect.any(String), key: senderKey,
-    })));
+    }]);
     const timestamp = new Date(at).toISOString();
     const envelope = { eventId: expect.stringMatching(/^evt_/), name: 'message.activity', timestamp, cursor: null };
     const data = { connectionId: watch.connectionId, conversationId, author: conversationId, timestamp };
     expect(delivered.map(request => JSON.parse(request.body))).toEqual([
-      { ...envelope, data: { ...data, messageId: 'canary-received', type: 'text/plain',
+      { ...envelope, type: 'message.received', data: { ...data, messageId: 'canary-received', type: 'text/plain', direction: 'inbound',
         preview: 'Unicode callback 東京', previewTruncated: false } },
-      { ...envelope, data: { ...data, messageId: 'canary-sent', type: 'image/jpeg',
-        preview: '🌱'.repeat(2_000), previewTruncated: true, media: { mimeType: 'image/jpeg', fileName: 'image.jpg', size: 42 } } },
     ]);
 
     bindings.WEBHOOK_MANAGED_CANARY_GRANT_ID = watch.owner.grantId;
     await runtime.restart();
-    expect((await watch.subscribe()).structuredContent.data.subscriptionId).toBe(id);
+    expect((await watch.subscribe()).structuredContent.data).toMatchObject({
+      subscriptionId: id, filter: { events: ['message.received', 'message.sent'] },
+    });
     expect(await activation()).toBe(firstActivated);
-    await runtime.queue(await watch.emit());
+    await runtime.queue(await watch.emit(true, { id: 'canary-converted' }));
     expect(delivered.at(-1)).toMatchObject({
       kind: 'managed', key: senderKey, headers: { 'webhook-signature': expect.stringMatching(/^v1,/) },
+    });
+    expect(JSON.parse(delivered.at(-1)!.body)).toMatchObject({
+      type: 'message.sent', data: { direction: 'outbound', messageId: 'canary-converted', text: 'Unicode callback 東京' },
     });
   } finally {
     await runtime.runtime.dispose();
@@ -476,9 +521,9 @@ it('changes only the name of the bearer-only preview callback and converts crede
 });
 
 it.each([
-  { event: 'message.received', messageId: 'canary-inbound' },
-  { event: 'message.sent', messageId: 'canary-outbound' },
-] as const)('selects only $event for a bearer-only callback', async ({ event, messageId }) => {
+  { event: 'message.received', messageId: 'canary-inbound', direction: 'inbound' },
+  { event: 'message.sent', messageId: 'canary-outbound', direction: 'outbound' },
+] as const)('selects and identifies only $event for a bearer-only callback', async ({ event, messageId, direction }) => {
   const delivered: DeliveryRequest[] = [];
   const runtime = await eventRuntime(async request => {
     delivered.push(await request.json<DeliveryRequest>());
@@ -490,7 +535,9 @@ it.each([
     const inbound = await watch.emit(false, { id: 'canary-inbound' });
     const outbound = await watch.emit(true, { id: 'canary-outbound' });
     await runtime.queue([...inbound, ...outbound]);
-    expect(delivered.map(({ body }) => JSON.parse(body).data.messageId)).toEqual([messageId]);
+    expect(delivered.map(({ body }) => JSON.parse(body))).toEqual([
+      expect.objectContaining({ name: 'message.activity', type: event, data: expect.objectContaining({ messageId, direction }) }),
+    ]);
   } finally {
     await runtime.runtime.dispose();
   }

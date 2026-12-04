@@ -14,7 +14,7 @@ O webhook gerenciado é a referência de API para assinaturas de mensagens. Os d
 
 Cada nova assinatura de `message.activity` exige uma conexão própria explícita e de 1 a 25 conversas. Assinaturas nativas implícitas já vigentes mantêm a conexão originalmente resolvida e aceitam renovação e encerramento com a identidade original. O aplicativo fornece o callback HTTPS e o segredo no protocolo para permitir o acompanhamento diretamente no aplicativo.
 
-O WaPilot aplica os mesmos critérios de direção, conversa, palavras-chave e menções nos dois caminhos. As notificações de `message.activity` incluem texto ou legenda integral e metadados disponíveis. Corpos serializados acima de 256 KiB geram um resultado operacional de falha e são descartados por inteiro.
+Uma assinatura nativa e uma gerenciada com conexão e filtros equivalentes selecionam os mesmos IDs de mensagem. Os dois catálogos anunciam as mesmas regras de validação de filtros. As notificações de `message.activity` incluem texto ou legenda integral e metadados disponíveis. Corpos serializados acima de 256 KiB geram um resultado operacional de falha e são descartados por inteiro. O canário bearer conserva a prévia e o padrão de entrada até a conversão, conforme o [procedimento de corte](../DEPLOY.md#corte-do-contrato-de-webhook-e-alinhamento-nativo-da-85).
 
 As duas APIs concedem sete dias por padrão, respeitam pedidos de prazos menores e concedem vigência sem expiração com `ttlMs: null`. A #85 substitui as decisões da #84 de permitir conexão implícita em novos cadastros nativos, enviar prévia em `message.activity` e conceder prazo finito quando o aplicativo pede vigência sem expiração.
 

@@ -1,6 +1,6 @@
 import type { GrantSummary, OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { authorizationClientName } from './authorizations';
-import { readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
+import { readActivityFilter, readManagedWebhookFilter, webhookSubscriptionFingerprints } from './managed-webhook-filter';
 import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
@@ -95,12 +95,22 @@ export function cancelEventSubscriptionStatements(db: D1Database, userId: string
 
 export async function stopEventSubscription(db: D1Database, scope: Scope, id: string, now = Date.now()) {
   const { userId, connectionId } = scope;
+  const webhook = await db.prepare(`SELECT s.principal_key, s.arguments_json, d.url
+    FROM event_subscriptions s JOIN webhook_destinations d ON d.id = s.destination_id
+    WHERE s.id = ? AND s.user_id = ? AND s.connection_id = ? AND d.id GLOB 'mcp_*'`)
+    .bind(id, userId, connectionId).first<{ principal_key: string; arguments_json: string; url: string }>();
+  const filter = webhook && readManagedWebhookFilter(webhook.arguments_json);
+  const fingerprints = webhook && filter
+    ? await webhookSubscriptionFingerprints(webhook.principal_key, webhook.url, filter) : undefined;
+  const canonicalId = fingerprints?.previous ? 'sub_' + fingerprints.canonical : id;
+  const stopIds = canonicalId === id ? [id] : [id, canonicalId];
   const [insert, , , stopped] = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO event_subscription_stops (subscription_id, user_id)
-      SELECT s.id, s.user_id FROM event_subscriptions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
+      SELECT stop_ids.value, s.user_id FROM event_subscriptions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
       JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = s.user_id
+      CROSS JOIN json_each(?) stop_ids
       WHERE s.id = ? AND s.user_id = ? AND s.connection_id = ? AND s.state IN ('active','cancelled')
-      AND s.activated_at IS NOT NULL AND s.expires_at > ?`).bind(id, userId, connectionId, now - retention),
+      AND s.activated_at IS NOT NULL AND s.expires_at > ?`).bind(JSON.stringify(stopIds), id, userId, connectionId, now - retention),
     ...cancelEventSubscriptionStatements(db, userId, id, now, connectionId),
     db.prepare(`SELECT 1 FROM event_subscription_stops t JOIN event_subscriptions s ON s.id = t.subscription_id AND s.user_id = t.user_id
       JOIN users u ON u.id = s.user_id AND u.status = 'active'

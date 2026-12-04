@@ -5,7 +5,7 @@ import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
-import { matchesManagedWebhookFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
+import { matchesMessageFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 const MAX_EVENT_BODY_BYTES = 256 * 1024;
@@ -73,7 +73,7 @@ function notification(connectionId:string, item:Record<string,unknown>) {
   });
   return {
     direction: meta.fromMe ? 'outbound' as const : 'inbound' as const,
-    legacyPreviewEligible: !meta.fromMe && (format === 'text/plain' ? hasText : previewFormat.test(format)),
+    previewEligible: format === 'text/plain' ? hasText : previewFormat.test(format),
     content: typeof body.text === 'string' ? body.text : '',
     mentions: Array.isArray(meta.mentions) ? meta.mentions.filter(value => text(value, 200)) : undefined,
     attachments,
@@ -120,11 +120,16 @@ function previewData(message: MessageNotification) {
     points.push(point);
     if (points.length === 2001) break;
   }
-  return { ...message.data, preview: points.slice(0, 2000).join(''), previewTruncated: points.length > 2000, media: message.attachments[0] };
+  return {
+    ...message.data,
+    preview: points.slice(0, 2000).join(''),
+    previewTruncated: points.length > 2000,
+    media: message.data.type === 'text/plain' ? undefined : message.attachments[0],
+  };
 }
 
-function payloadTooLarge(body: string | null): boolean {
-  return body !== null && new TextEncoder().encode(body).byteLength > MAX_EVENT_BODY_BYTES;
+function deliveryFormat(row: DeliveryCandidate) {
+  return row.delivery_mode === 'native' ? row.event_name : row.delivery_mode;
 }
 
 /** A candidate marker gates the entire fan-out in one transaction, including no-interest sources. */
@@ -164,36 +169,36 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
       d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
-      ${message.legacyPreviewEligible ? '' : "AND (s.event_name = 'message.activity' OR s.destination_id IS NOT NULL)"}
       AND ${readyCallback} AND (
-        (s.event_name = 'message.received' AND s.destination_id IS NULL
+        (s.event_name = 'message.received' AND s.destination_id IS NULL AND ? = 1
           AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
         OR (s.event_name = 'message.activity' AND EXISTS (
           SELECT 1 FROM json_each(CASE WHEN json_valid(s.arguments_json) THEN s.arguments_json ELSE '{}' END, '$.conversationIds') c
           WHERE c.type = 'text' AND c.value IN (${placeholders})
         ))
-        OR (s.destination_id IS NOT NULL AND EXISTS (
+        OR (s.destination_id IS NOT NULL AND (d.delivery_mode = 'managed' OR ? = 1) AND EXISTS (
           SELECT 1 FROM json_each(CASE WHEN json_valid(d.conversation_ids) THEN d.conversation_ids ELSE '[]' END) c
           WHERE c.type = 'text' AND c.value IN (${placeholders})
         ))
       )`)
-      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations,...conversations,...conversations)
+      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,
+        Number(message.previewEligible && !own),...conversations,...conversations,Number(message.previewEligible),...conversations)
       .all<DeliveryCandidate>();
     const selected: typeof candidates.results = [];
     const filterInput = {
       connectionId: connection.id,
       conversationIds: conversations,
+      event: messageEvent,
       text: message.content,
       mentions: message.mentions,
-    };
+    } as const;
     // An unavailable Provider must fail ingress before reserving the source marker.
     for (const row of candidates.results) {
-      if (row.event_name === 'message.activity') {
-        const activity = readActivityFilter(row.arguments_json, row.connection_id);
-        if (!activity || !activity.events.includes(messageEvent) || !matchesManagedWebhookFilter(activity.filter, filterInput)) continue;
-      } else if (row.destination_id !== null) {
-        const filter = readManagedWebhookFilter(row.arguments_json);
-        if (!filter || !filter.events.includes(messageEvent) || !matchesManagedWebhookFilter(filter, filterInput)) continue;
+      if (row.event_name === 'message.activity' || row.destination_id !== null) {
+        const filter = row.event_name === 'message.activity'
+          ? readActivityFilter(row.arguments_json, row.connection_id)
+          : readManagedWebhookFilter(row.arguments_json);
+        if (!filter || !matchesMessageFilter(filter, filterInput)) continue;
       }
       if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
       else if (row.delivery_mode === 'managed') {
@@ -203,32 +208,31 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
       }
     }
     const source=crypto.randomUUID(), eventId='evt_'+crypto.randomUUID();
-    const webhook = selected.some(sub => sub.destination_id !== null);
-    const activity = selected.some(sub => sub.destination_id === null && sub.event_name === 'message.activity');
-    const fullData = webhook || activity ? fullMessageData(item, message, eventName) : undefined;
-    const preview = selected.some(sub => sub.destination_id === null && sub.event_name === 'message.received')
-      ? previewData(message)
-      : undefined;
-    const webhookBody = webhook
-      ? JSON.stringify({ eventId, name: 'message.activity', type: messageEvent, timestamp: data.timestamp, data: fullData, cursor: null })
-      : null;
-    const legacyBody = preview
-      ? JSON.stringify({ eventId, name: messageEvent, timestamp: data.timestamp,
-        data: { ...preview, media: data.type === 'text/plain' ? undefined : preview.media }, cursor: null })
-      : null;
-    const activityBody = activity
-      ? JSON.stringify({ eventId, name: 'message.activity', timestamp: data.timestamp, data: { ...fullData, event: messageEvent }, cursor: null })
-      : null;
-    const webhookOversized = payloadTooLarge(webhookBody);
-    const activityOversized = payloadTooLarge(activityBody);
-    if (webhookOversized || activityOversized) drops.oversized++;
+    const callbackBodies = new Map<ReturnType<typeof deliveryFormat>, { body: string; oversized: boolean }>();
+    let fullData: ReturnType<typeof fullMessageData> | undefined;
+    let preview: ReturnType<typeof previewData> | undefined;
     const statements=[env.DB.prepare('INSERT OR IGNORE INTO event_sources (id,connection_id,message_id,received_at,expires_at) VALUES (?,?,?,?,?)').bind(source,connection.id,data.messageId,now,now+DAY)];
     const fanoutAt = Date.now();
     for (const sub of selected) {
-      const isWebhook = sub.destination_id !== null;
-      const isActivity = sub.event_name === 'message.activity';
-      const rejected = isWebhook ? webhookOversized : isActivity && activityOversized;
-      const body = isWebhook ? webhookBody : isActivity ? activityBody : legacyBody;
+      const format = deliveryFormat(sub);
+      let callback = callbackBodies.get(format);
+      if (!callback) {
+        const name = format === 'message.received' ? format : 'message.activity';
+        const timestamp = data.timestamp;
+        if (format === 'managed' || format === 'message.activity') {
+          fullData ??= fullMessageData(item, message, eventName);
+          const body = format === 'managed'
+            ? JSON.stringify({ eventId, name, type: messageEvent, timestamp, data: fullData, cursor: null })
+            : JSON.stringify({ eventId, name, timestamp, data: { ...fullData, event: messageEvent }, cursor: null });
+          callback = { body, oversized: new TextEncoder().encode(body).byteLength > MAX_EVENT_BODY_BYTES };
+        } else {
+          preview ??= previewData(message);
+          const body = JSON.stringify({ eventId, name, timestamp, data: preview, cursor: null });
+          callback = { body, oversized: false };
+        }
+        callbackBodies.set(format, callback);
+      }
+      const { body, oversized } = callback;
       statements.push(env.DB.prepare(`INSERT OR IGNORE INTO event_deliveries
         (id,source_id,subscription_id,event_id,body,state,result_code,received_at,deadline_at,expires_at,next_attempt_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ? AND s.connection_id = source.connection_id
@@ -239,9 +243,10 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
         AND COALESCE(d.delivery_mode, 'native') = ? AND ${readyCallback}
         AND s.event_name = ? AND s.arguments_json = ? AND (s.destination_id IS NULL OR d.conversation_ids = ?)
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
-        .bind(crypto.randomUUID(),source,sub.id,eventId,rejected ? null : body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
+        .bind(crypto.randomUUID(),source,sub.id,eventId,oversized ? null : body,oversized ? 'failed' : 'pending',oversized ? 'payload_too_large' : null,
           now,now+HOUR,now+DAY,now,sub.id,source,fanoutAt,occurred,sub.delivery_mode,callbackHost,now,sub.event_name,sub.arguments_json,sub.conversation_ids,now));
     }
+    if ([...callbackBodies.values()].some(callback => callback.oversized)) drops.oversized++;
     await env.DB.batch(statements);
     const selectedAt = Date.now();
     console.info(JSON.stringify({event:'mcp_events_selection',connectionId:connection.id,selectedSubscriptions:selected.length,outcome:selected.length?'selected':'no_subscriber'}));
@@ -251,8 +256,9 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
       if (await publishDelivery(env,delivery.id,Date.now())) published++;
       else console.log(JSON.stringify({event:'mcp_events_publication',failures:1}));
     }
-    if (selected.some(sub => sub.delivery_mode === 'managed')) console.info(JSON.stringify({ event: 'managed_webhook_selection', eventId, occurredAt: occurred,
-      receivedAt: now, selectedAt, publicationFinishedAt: Date.now(), published, oversized: webhookOversized }));
+    const managedCallback = callbackBodies.get('managed');
+    if (managedCallback) console.info(JSON.stringify({ event: 'managed_webhook_selection', eventId, occurredAt: occurred,
+      receivedAt: now, selectedAt, publicationFinishedAt: Date.now(), published, oversized: managedCallback.oversized }));
   }
   if (drops.invalid || drops.unsupported || drops.oversized) console.log(JSON.stringify({event:'mcp_events_ingress',connectionId:connection.id,...drops}));
 }

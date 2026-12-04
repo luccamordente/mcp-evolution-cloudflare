@@ -8,6 +8,7 @@ import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message'
 import { matchesManagedWebhookFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
+const MAX_EVENT_BODY_BYTES = 256 * 1024;
 type Subscription = {id:string; user_id:string; provider_user_id:string; grant_id:string; client_id:string; resource:string; connection_id:string; activated_at:number; expires_at:number; state:string; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null; callback_url:string; destination_id:string|null};
 type DeliveryCandidate = Subscription & {
   delivery_mode: 'native' | 'legacy' | 'managed';
@@ -95,7 +96,7 @@ function conversationIds(item:Record<string,unknown>, chat:string, own:boolean):
 
 type MessageNotification = Exclude<ReturnType<typeof notification>, string>;
 
-function managedMessageData(item: Record<string, unknown>, message: MessageNotification, eventName: string) {
+function fullMessageData(item: Record<string, unknown>, message: MessageNotification, eventName: string) {
   const meta = record(item.meta);
   const quoted = record(record(record(item.relationships).quoted).data).id;
   const quote = [meta.quotedId, meta.quoted, quoted].find(value => text(value, 200));
@@ -120,6 +121,10 @@ function previewData(message: MessageNotification) {
     if (points.length === 2001) break;
   }
   return { ...message.data, preview: points.slice(0, 2000).join(''), previewTruncated: points.length > 2000, media: message.attachments[0] };
+}
+
+function payloadTooLarge(body: string | null): boolean {
+  return body !== null && new TextEncoder().encode(body).byteLength > MAX_EVENT_BODY_BYTES;
 }
 
 /** A candidate marker gates the entire fan-out in one transaction, including no-interest sources. */
@@ -198,26 +203,32 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
       }
     }
     const source=crypto.randomUUID(), eventId='evt_'+crypto.randomUUID();
-    const managed = selected.some(sub => sub.delivery_mode === 'managed');
-    const preview = selected.some(sub => sub.delivery_mode !== 'managed') ? previewData(message) : undefined;
-    const managedBody = managed
-      ? JSON.stringify({ eventId, name: messageEvent, type: messageEvent, timestamp: data.timestamp, data: managedMessageData(item, message, eventName), cursor: null })
+    const webhook = selected.some(sub => sub.destination_id !== null);
+    const activity = selected.some(sub => sub.destination_id === null && sub.event_name === 'message.activity');
+    const fullData = webhook || activity ? fullMessageData(item, message, eventName) : undefined;
+    const preview = selected.some(sub => sub.destination_id === null && sub.event_name === 'message.received')
+      ? previewData(message)
+      : undefined;
+    const webhookBody = webhook
+      ? JSON.stringify({ eventId, name: 'message.activity', type: messageEvent, timestamp: data.timestamp, data: fullData, cursor: null })
       : null;
-    const oversized = managedBody !== null && new TextEncoder().encode(managedBody).byteLength > 256 * 1024;
-    if (oversized) drops.oversized++;
-    const legacyBody = preview && selected.some(sub => sub.delivery_mode !== 'managed' && sub.event_name === 'message.received')
+    const legacyBody = preview
       ? JSON.stringify({ eventId, name: messageEvent, timestamp: data.timestamp,
         data: { ...preview, media: data.type === 'text/plain' ? undefined : preview.media }, cursor: null })
       : null;
-    const activityBody = preview && selected.some(sub => sub.event_name === 'message.activity')
-      ? JSON.stringify({ eventId, name: 'message.activity', timestamp: data.timestamp, data: { ...preview, event: messageEvent, direction }, cursor: null })
+    const activityBody = activity
+      ? JSON.stringify({ eventId, name: 'message.activity', timestamp: data.timestamp, data: { ...fullData, event: messageEvent }, cursor: null })
       : null;
+    const webhookOversized = payloadTooLarge(webhookBody);
+    const activityOversized = payloadTooLarge(activityBody);
+    if (webhookOversized || activityOversized) drops.oversized++;
     const statements=[env.DB.prepare('INSERT OR IGNORE INTO event_sources (id,connection_id,message_id,received_at,expires_at) VALUES (?,?,?,?,?)').bind(source,connection.id,data.messageId,now,now+DAY)];
     const fanoutAt = Date.now();
     for (const sub of selected) {
-      const isManaged = sub.delivery_mode === 'managed';
-      const rejected = isManaged && oversized;
-      const body = isManaged ? managedBody : sub.event_name === 'message.activity' ? activityBody : legacyBody;
+      const isWebhook = sub.destination_id !== null;
+      const isActivity = sub.event_name === 'message.activity';
+      const rejected = isWebhook ? webhookOversized : isActivity && activityOversized;
+      const body = isWebhook ? webhookBody : isActivity ? activityBody : legacyBody;
       statements.push(env.DB.prepare(`INSERT OR IGNORE INTO event_deliveries
         (id,source_id,subscription_id,event_id,body,state,result_code,received_at,deadline_at,expires_at,next_attempt_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ? AND s.connection_id = source.connection_id
@@ -240,8 +251,8 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
       if (await publishDelivery(env,delivery.id,Date.now())) published++;
       else console.log(JSON.stringify({event:'mcp_events_publication',failures:1}));
     }
-    if (managed) console.info(JSON.stringify({ event: 'managed_webhook_selection', eventId, occurredAt: occurred,
-      receivedAt: now, selectedAt, publicationFinishedAt: Date.now(), published, oversized }));
+    if (selected.some(sub => sub.delivery_mode === 'managed')) console.info(JSON.stringify({ event: 'managed_webhook_selection', eventId, occurredAt: occurred,
+      receivedAt: now, selectedAt, publicationFinishedAt: Date.now(), published, oversized: webhookOversized }));
   }
   if (drops.invalid || drops.unsupported || drops.oversized) console.log(JSON.stringify({event:'mcp_events_ingress',connectionId:connection.id,...drops}));
 }

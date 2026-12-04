@@ -28,7 +28,8 @@ afterAll(async () => {
   await fixture?.runtime.dispose();
 });
 
-type Filter = { conversationIds: string[]; keywords?: string[]; mentions?: string[] };
+type MessageEvent = 'message.received' | 'message.sent';
+type Filter = { conversationIds: string[]; keywords?: string[]; mentions?: string[]; events?: MessageEvent[] };
 
 async function watch(scope: string | Filter, includeNative = false,
   keys: { signingKey: string | null; senderKey: string | null } = { signingKey: null, senderKey: null }) {
@@ -70,6 +71,7 @@ async function receive(
     content?: Record<string, unknown>;
     format?: string;
     meta?: Record<string, unknown>;
+    at?: number;
     expectedStatus?: number;
   } = {},
 ) {
@@ -83,7 +85,7 @@ async function receive(
         id,
         type: 'message',
         attributes: {
-          at: Date.now() + 10,
+          at: options.at ?? Date.now() + 10,
           encodingFormat: options.format ?? 'text/plain',
           body: options.content ?? { text: 'Olá 👋' },
         },
@@ -104,30 +106,54 @@ function delivery(subscriptionId: string | undefined, messageId: string) {
     .first<{ body: string | null; state: string; result_code: string | null }>();
 }
 
-it('delivers either conversation only when the supplied keyword and mention lists match', async () => {
+it.each([
+  { selection: 'received', events: ['message.received'], received: true, sent: false },
+  { selection: 'sent', events: ['message.sent'], received: false, sent: true },
+  { selection: 'explicit both', events: ['message.sent', 'message.received'], received: true, sent: true },
+  { selection: 'omitted', events: undefined, received: true, sent: true },
+] as const)('delivers exactly the $selection message events', async ({ events, received, sent }) => {
+  const scoped = await watch({ conversationIds: [group], ...(events && { events: [...events] }) });
+  const firstCallback = callbacks.length;
+  const inbound = await receive(scoped.hook, 'direction-inbound');
+  const outbound = await receive(scoped.hook, 'direction-outbound', { event: 'SendMessage', fromMe: true });
+  expect(inbound).toHaveLength(received ? 1 : 0);
+  expect(outbound).toHaveLength(sent ? 1 : 0);
+
+  await fixture.queue([...inbound, ...outbound]);
+  expect(callbacks.slice(firstCallback).map(callback => JSON.parse(callback.body))).toEqual([
+    ...(received ? [expect.objectContaining({
+      name: 'message.activity', type: 'message.received', data: expect.objectContaining({ messageId: 'direction-inbound', direction: 'inbound' }),
+    })] : []),
+    ...(sent ? [expect.objectContaining({
+      name: 'message.activity', type: 'message.sent', data: expect.objectContaining({ messageId: 'direction-outbound', direction: 'outbound' }),
+    })] : []),
+  ]);
+});
+
+it('delivers either conversation only when direction, keyword and structured mention match', async () => {
   const phone = '5511777777777';
-  const scoped = await watch({ conversationIds: [group, senderAlt], keywords: ['invoice', 'café+'], mentions: [phone, participant] });
+  const scoped = await watch({
+    conversationIds: [group, senderAlt], keywords: ['invoice', 'café+'], mentions: [phone, participant], events: ['message.sent'],
+  });
   const matched = { content: { text: 'Your INVOICE' }, meta: { mentions: [participant] } };
 
-  for (const fromMe of [false, true]) {
-    const direction = fromMe ? 'outbound' : 'inbound';
-    const cases = [
-      { id: 'wrong-conversation', options: { ...matched, chat: '1234@g.us' } },
-      { id: 'wrong-keyword', options: { ...matched, content: { text: 'CAFE+' } } },
-      { id: 'literal-mention', options: { ...matched, content: { text: 'INVOICE @bot' }, meta: { quotedId: 'a-mention-in-a-quote' } } },
-      { id: 'wrong-mention', options: { ...matched, meta: { mentions: ['999999@lid'] } } },
-      { id: 'missing-punctuation', options: { ...matched, content: { text: 'café' } } },
-      { id: 'textless-attachment', options: { ...matched, format: 'audio/ogg', content: { media: { fileSize: 42 } } } },
-    ];
-    for (const { id, options } of cases) {
-      const messageId = `${direction}-${id}`;
-      expect(await receive(scoped.hook, messageId, { ...options, fromMe }), messageId).toEqual([]);
-      expect(await delivery(scoped.managedId, messageId), messageId).toBeNull();
-    }
+  const cases = [
+    { id: 'wrong-direction', options: { ...matched, fromMe: false } },
+    { id: 'wrong-conversation', options: { ...matched, chat: '1234@g.us' } },
+    { id: 'wrong-keyword', options: { ...matched, content: { text: 'CAFE+' } } },
+    { id: 'literal-mention', options: { ...matched, content: { text: 'INVOICE @bot' }, meta: { quotedId: 'a-mention-in-a-quote' } } },
+    { id: 'wrong-mention', options: { ...matched, meta: { mentions: ['999999@lid'] } } },
+    { id: 'missing-punctuation', options: { ...matched, content: { text: 'café' } } },
+    { id: 'textless-attachment', options: { ...matched, format: 'audio/ogg', content: { media: { fileSize: 42 } } } },
+  ];
+  for (const { id, options } of cases) {
+    expect(await receive(scoped.hook, id, { fromMe: true, ...options }), id).toEqual([]);
+    expect(await delivery(scoped.managedId, id), id).toBeNull();
   }
 
   const caption = '🌱'.repeat(2005) + ' CAFE\u0301+';
   const first = await receive(scoped.hook, 'matching-caption', {
+    fromMe: true,
     format: 'application/pdf',
     content: { text: caption, media: { fileSize: 20 } },
     meta: { mentions: [`${phone}@s.whatsapp.net`] },
@@ -144,14 +170,15 @@ it('delivers either conversation only when the supplied keyword and mention list
 
   const foreign = await fixture.issue({ email: 'managed-ingress-filter-foreign@example.test' });
   const foreignHook = await fixture.webhook(foreign.connections[0]);
-  expect(await receive(foreignHook, 'matching-other-owner', matched)).toEqual([]);
-  expect(await receive(await fixture.webhook(scoped.otherConnectionId), 'matching-other-connection', matched)).toEqual([]);
+  const matchingSend = { ...matched, fromMe: true };
+  expect(await receive(foreignHook, 'matching-other-owner', matchingSend)).toEqual([]);
+  expect(await receive(await fixture.webhook(scoped.otherConnectionId), 'matching-other-connection', matchingSend)).toEqual([]);
 
   const firstCallback = callbacks.length;
   await fixture.queue([...first, ...api]);
   expect(callbacks.slice(firstCallback).map(callback => JSON.parse(callback.body))).toEqual(expect.arrayContaining([
-    expect.objectContaining({ name: 'message.received', data: expect.objectContaining({ messageId: 'matching-caption', text: caption }) }),
-    expect.objectContaining({ name: 'message.sent', data: expect.objectContaining({ messageId: 'matching-api', direction: 'outbound' }) }),
+    expect.objectContaining({ name: 'message.activity', type: 'message.sent', data: expect.objectContaining({ messageId: 'matching-caption', text: caption }) }),
+    expect.objectContaining({ name: 'message.activity', type: 'message.sent', data: expect.objectContaining({ messageId: 'matching-api', direction: 'outbound' }) }),
   ]));
   expect(callbacks).toHaveLength(firstCallback + 2);
   expect(await delivery(scoped.managedId, 'matching-caption')).toMatchObject({ body: null, state: 'accepted' });
@@ -180,7 +207,10 @@ it('matches mention-only subscriptions against structured mention metadata', asy
 it('keeps group author aliases separate and sends full text only to the managed subscription', async () => {
   const { hook, connectionId, managedId, nativeId } = await watch(group, true);
   const caption = 'Olá 👋'.repeat(600);
+  const at = Date.now() + 10;
+  const timestamp = new Date(at).toISOString();
   const jobs = await receive(hook, 'inbound-long', {
+    at,
     format: 'application/pdf',
     content: { text: caption, media: { fileName: 'fixture.pdf', fileSize: 81, url: 'https://private.example.test' } },
     meta: { quotedId: 'quoted-message', mentions: [participant] },
@@ -192,14 +222,18 @@ it('keeps group author aliases separate and sends full text only to the managed 
   expect(sent).toHaveLength(2);
   const managed = JSON.parse(sent.find(callback => callback.kind === 'managed')?.body ?? '{}');
   const native = JSON.parse(sent.find(callback => callback.kind === undefined)?.body ?? '{}');
-  expect(managed).toMatchObject({
-    name: 'message.received',
+  expect(managed).toEqual({
+    eventId: expect.stringMatching(/^evt_/),
+    name: 'message.activity',
     type: 'message.received',
+    timestamp,
     data: {
-      connectionId, conversationId: group, author: participant, senderAlt,
+      connectionId, conversationId: group, messageId: 'inbound-long', author: participant,
+      timestamp, type: 'application/pdf', senderAlt,
       direction: 'inbound', text: caption, quotedId: 'quoted-message', mentions: [participant],
       media: { mimeType: 'application/pdf', fileName: 'fixture.pdf', size: 81 },
     },
+    cursor: null,
   });
   expect(JSON.stringify(managed)).not.toContain('private.example.test');
   const traceLine = (kind: string) => fixture.logs.find(line => line.includes(kind) && line.includes(managed.eventId));
@@ -228,7 +262,7 @@ it('delivers device and API sends to managed subscriptions while preserving the 
   expect(await receive(hook, 'invalid-api', { event: 'SendMessage' })).toHaveLength(0);
   for (const id of ['own-device', 'own-api']) {
     const outbound = JSON.parse((await delivery(managedId, id))?.body ?? '{}');
-    expect(outbound).toMatchObject({ name: 'message.sent', type: 'message.sent', data: { direction: 'outbound', text: 'Olá 👋' } });
+    expect(outbound).toMatchObject({ name: 'message.activity', type: 'message.sent', data: { direction: 'outbound', text: 'Olá 👋' } });
     expect(await delivery(nativeId, id)).toBeNull();
   }
   expect(JSON.parse((await delivery(managedId, 'own-api'))?.body ?? '{}').data.source).toBe('api');

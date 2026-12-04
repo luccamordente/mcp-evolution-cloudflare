@@ -39,12 +39,12 @@ async function subscription(runtime = fixture) {
       }, { 'Mcp-Name': name });
       return body.result;
     },
-    async emit() {
+    async emit(fromMe = false) {
       const id = crypto.randomUUID();
       const result = await runtime.fetch(hook.path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
         jsonapi: { version: '1.1' }, meta: { event: 'Message', instanceId: hook.instanceId },
         data: { type: 'message', id, attributes: { at: Date.now() + 100, encodingFormat: 'text/plain', body: { text: 'Unicode callback 東京' } },
-          relationships: { author: { data: { type: 'chat', id: conversationId } } }, meta: { chat: conversationId, fromMe: false } },
+          relationships: { author: { data: { type: 'chat', id: conversationId } } }, meta: { chat: conversationId, fromMe } },
       }) });
       expect(result.status).toBe(202);
       return runtime.published.splice(0);
@@ -81,6 +81,7 @@ it('signs exact callback bytes with the supplied key and attaches the configured
 
 const encryptionKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 type DeliveryRequest = { key?: string; body: string; headers?: Record<string, string> };
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 it('migrates preexisting destination filters in place and renews the old singleton ID', async () => {
   const through = '0017_product_feedback.sql';
@@ -103,7 +104,6 @@ it('migrates preexisting destination filters in place and renews the old singlet
       userId: owner.userId, providerUserId: encodeURIComponent(email), grantId: owner.grantId,
       clientId: owner.clientId, resource: 'https://mcp.invalid/mcp',
     };
-    const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
     const principalKey = digest(principal);
     const expiresAt = Date.now() + 86_400_000;
     const activatedAt = Date.now() - 60_000;
@@ -161,7 +161,7 @@ it('migrates preexisting destination filters in place and renews the old singlet
     const managed = sent.find(request => request.key === senderKey);
     expect(managed).toBeDefined();
     expect(new Webhook(signingKey).verify(managed!.body, managed!.headers!)).toMatchObject({
-      name: 'message.received', data: { text: 'Unicode callback 東京' },
+      name: 'message.activity', type: 'message.received', data: { text: 'Unicode callback 東京' },
     });
 
     expect((await subscribe()).structuredContent.data).toMatchObject({ subscriptionId: seededIds[0], filter: newFilter });
@@ -177,6 +177,78 @@ it('migrates preexisting destination filters in place and renews the old singlet
     await runtime.runtime.dispose();
   }
 }, 20_000);
+
+it.each([
+  { lifetime: 'finite', ttlMs: 120_000, keywords: undefined },
+  { lifetime: 'no expiry', ttlMs: null, keywords: ['callback'] },
+])('keeps the pre-upgrade $lifetime subscription, credentials and identity at cutover', async ({ ttlMs, keywords }) => {
+  const { owner, email, url, connectionId, emit } = await subscription();
+  const conversationIds = [conversationId];
+  const filter = { connectionId, conversationIds, ...(keywords && { keywords }) };
+  const principal = {
+    userId: owner.userId, providerUserId: encodeURIComponent(email), grantId: owner.grantId,
+    clientId: owner.clientId, resource: 'https://mcp.invalid/mcp',
+  };
+  const principalKey = digest(principal);
+  const identity = digest([principalKey, 'bearer', url, 'message.received', keywords ? filter : { connectionId, conversationId }]);
+  const subscriptionId = 'sub_' + identity;
+  const destinationId = 'mcp_' + identity;
+  const priorSigningKey = 'whsec_' + randomBytes(32).toString('base64');
+  const now = Date.now();
+  const expiresAt = ttlMs === null ? Number.MAX_SAFE_INTEGER : now + ttlMs;
+  await fixture.db.batch([
+    fixture.db.prepare(`INSERT INTO webhook_destinations
+      (id, user_id, connection_id, grant_id, label, url, hostname, conversation_ids,
+        encrypted_key, delivery_mode, delivery_enabled, bearer_enabled, signing_key_hash, encrypted_signing_key)
+      VALUES (?, ?, ?, ?, 'Webhook', ?, ?, ?, ?, 'managed', 1, 1, ?, ?)`)
+      .bind(destinationId, owner.userId, connectionId, owner.grantId, url, host,
+        JSON.stringify(conversationIds), await encryptToken(senderKey, encryptionKey),
+        createHash('sha256').update(priorSigningKey).digest('hex'), await encryptToken(priorSigningKey, encryptionKey)),
+    fixture.db.prepare(`INSERT INTO event_subscriptions
+      (id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id, event_name,
+        arguments_json, conversation_id, callback_url, state, expires_at, activated_at, destination_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'message.received', ?, ?, '', 'active', ?, ?, ?)`)
+      .bind(subscriptionId, owner.userId, principal.providerUserId, owner.grantId, owner.clientId, principal.resource,
+        principalKey, connectionId, JSON.stringify(filter), conversationId, expiresAt, now - 1_000, destinationId),
+  ]);
+
+  const call = async (args: Record<string, unknown>) => {
+    const { body } = await fixture.rpc(owner.accessToken, 'tools/call', { name, arguments: args }, { 'Mcp-Name': name });
+    return body.result.structuredContent.data;
+  };
+  const verifyBothDirections = async () => {
+    const first = requests.length;
+    const inbound = await emit();
+    const outbound = await emit(true);
+    expect(inbound).toHaveLength(1);
+    expect(outbound).toHaveLength(1);
+    await fixture.queue([...inbound, ...outbound]);
+    const sent = requests.slice(first) as DeliveryRequest[];
+    expect(sent).toHaveLength(2);
+    const bodies = sent.map(request => {
+      expect(request).toMatchObject({ url, key: senderKey, headers: { 'X-MCP-Subscription-Id': subscriptionId } });
+      return new Webhook(priorSigningKey).verify(request.body, request.headers!);
+    });
+    expect(bodies).toEqual([
+      expect.objectContaining({ name: 'message.activity', type: 'message.received', data: expect.objectContaining({ direction: 'inbound' }) }),
+      expect.objectContaining({ name: 'message.activity', type: 'message.sent', data: expect.objectContaining({ direction: 'outbound' }) }),
+    ]);
+  };
+
+  await verifyBothDirections();
+  expect(await fixture.db.prepare('SELECT expires_at FROM event_subscriptions WHERE id = ?')
+    .bind(subscriptionId).first('expires_at')).toBe(expiresAt);
+  const bothEvents = ['message.received', 'message.sent'];
+  for (const events of [['message.sent', 'message.received'], bothEvents, undefined]) {
+    expect(await call({ operation: 'subscribe', url, ttlMs, filter: { ...filter, ...(events && { events }) } })).toEqual({
+      subscriptionId, filter: { ...filter, events: bothEvents }, refreshBefore: ttlMs === null ? null : expect.any(String),
+    });
+  }
+  await verifyBothDirections();
+  expect(await call({ operation: 'unsubscribe', subscriptionId })).toEqual({ subscriptionId, state: 'cancelled' });
+  expect(await emit()).toEqual([]);
+  expect(await emit(true)).toEqual([]);
+});
 
 function expectedSignature(request: DeliveryRequest, key: string) {
   const input = [request.headers?.['webhook-id'], request.headers?.['webhook-timestamp'], request.body].join('.');
@@ -255,17 +327,22 @@ it('rejects signing key reuse across destinations and removes both signing slots
   expect((requests.at(-1) as DeliveryRequest).key).toEqual(expect.any(String));
 });
 
-it('honors Retry-After within the deadline and preserves bytes across a retry', async () => {
+it('honors Retry-After and preserves a pre-cutover body and webhook ID across a retry', async () => {
   const watch = await subscription();
   const id: string = (await watch.subscribe()).structuredContent.data.subscriptionId;
   try {
     const [job] = await watch.emit();
+    // Model persisted bytes from the old Worker, including its concrete event name.
+    const body = await fixture.db.prepare('SELECT body FROM event_deliveries WHERE id = ?').bind(job).first<string>('body');
+    const preCutoverBody = JSON.stringify({ ...JSON.parse(body!), name: 'message.received' }, null, 2);
+    await fixture.db.prepare('UPDATE event_deliveries SET body = ? WHERE id = ?').bind(preCutoverBody, job).run();
     await fixture.db.prepare('UPDATE webhook_destinations SET retry_safe = 1 WHERE id = (SELECT destination_id FROM event_subscriptions WHERE id = ?)')
       .bind(id).run();
     response = { status: 503, retryAfterMs: 120_000 };
     const start = Date.now();
     expect((await fixture.queue([job])).retryMessages).toHaveLength(1);
     const first = requests.at(-1) as DeliveryRequest;
+    expect(first.body).toBe(preCutoverBody);
     const scheduled = await fixture.db.prepare('SELECT next_attempt_at FROM event_deliveries WHERE id = ?').bind(job).first<number>('next_attempt_at');
     expect(scheduled).toBeGreaterThanOrEqual(start + 120_000);
     await fixture.clock(scheduled ?? undefined);
@@ -342,11 +419,11 @@ it('keeps an unverified destination failure from replaying a potentially started
   }
 });
 
-it('keeps an excluded legacy watch unchanged and converts it in place when canary access is enabled', async () => {
+it('delivers message activity for an excluded bearer-only watch and converts its credentials in place', async () => {
   const bindings = { WEBHOOK_ROUTINE_HOST: host, WEBHOOK_MANAGED_CANARY_GRANT_ID: 'different-grant' };
-  const delivered: unknown[] = [];
+  const delivered: DeliveryRequest[] = [];
   const runtime = await eventRuntime(async request => {
-    delivered.push(await request.json());
+    delivered.push(await request.json<DeliveryRequest>());
     return Response.json({ status: 200, body: '' });
   }, '9999', bindings);
   try {
@@ -356,8 +433,24 @@ it('keeps an excluded legacy watch unchanged and converts it in place when canar
     const id: string = initial.structuredContent.data.subscriptionId;
     const activation = () => runtime.db.prepare('SELECT activated_at FROM event_subscriptions WHERE id = ?').bind(id).first('activated_at');
     const firstActivated = await activation();
-    await runtime.queue(await watch.emit());
-    expect(delivered).toEqual([{ kind: 'bearer', url: expect.any(String), body: expect.any(String), key: senderKey }]);
+    const inbound = await watch.emit();
+    const outbound = await watch.emit(true);
+    expect(inbound).toHaveLength(1);
+    expect(outbound).toHaveLength(1);
+    await runtime.queue([...inbound, ...outbound]);
+    expect(delivered).toEqual(Array.from({ length: 2 }, () => ({
+      kind: 'bearer', url: watch.url, body: expect.any(String), key: senderKey,
+    })));
+    expect(delivered.map(request => JSON.parse(request.body))).toEqual([
+      expect.objectContaining({
+        name: 'message.activity', type: 'message.received',
+        data: expect.objectContaining({ direction: 'inbound', text: 'Unicode callback 東京' }),
+      }),
+      expect.objectContaining({
+        name: 'message.activity', type: 'message.sent',
+        data: expect.objectContaining({ direction: 'outbound', text: 'Unicode callback 東京' }),
+      }),
+    ]);
 
     bindings.WEBHOOK_MANAGED_CANARY_GRANT_ID = watch.owner.grantId;
     await runtime.restart();

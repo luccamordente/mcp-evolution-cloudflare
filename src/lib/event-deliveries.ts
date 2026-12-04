@@ -5,13 +5,14 @@ import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
-import { matchesManagedWebhookFilter, readManagedWebhookFilter } from './managed-webhook-filter';
+import { matchesManagedWebhookFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 type Subscription = {id:string; user_id:string; provider_user_id:string; grant_id:string; client_id:string; resource:string; connection_id:string; activated_at:number; expires_at:number; state:string; encrypted_secret:string|null; encrypted_previous_secret:string|null; previous_secret_until:number|null; callback_url:string; destination_id:string|null};
 type DeliveryCandidate = Subscription & {
   delivery_mode: 'native' | 'legacy' | 'managed';
   destination_version: number | null;
+  event_name: 'message.received' | 'message.activity';
   arguments_json: string;
   conversation_ids: string | null;
 };
@@ -118,8 +119,7 @@ function previewData(message: MessageNotification) {
     points.push(point);
     if (points.length === 2001) break;
   }
-  return { ...message.data, preview: points.slice(0, 2000).join(''), previewTruncated: points.length > 2000,
-    media: message.data.type === 'text/plain' ? undefined : message.attachments[0] };
+  return { ...message.data, preview: points.slice(0, 2000).join(''), previewTruncated: points.length > 2000, media: message.attachments[0] };
 }
 
 /** A candidate marker gates the entire fan-out in one transaction, including no-interest sources. */
@@ -151,6 +151,7 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const { data, direction } = message;
     const own = direction === 'outbound';
     if (eventName === 'SendMessage' && !own) { drops.invalid++; continue; }
+    const messageEvent = own ? 'message.sent' : 'message.received';
     const occurred=Date.parse(data.timestamp);
     if (await env.DB.prepare('SELECT id FROM event_sources WHERE connection_id = ? AND message_id = ? AND expires_at > ?').bind(connection.id,data.messageId,now).first()) continue;
     const conversations=conversationIds(item,data.conversationId,own);
@@ -158,27 +159,36 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
       d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
-      ${message.previewEligible ? '' : "AND d.delivery_mode = 'managed'"}
+      ${message.previewEligible ? '' : "AND (s.event_name = 'message.activity' OR d.delivery_mode = 'managed')"}
       AND ${readyCallback} AND (
-        (s.destination_id IS NULL AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
+        (s.event_name = 'message.received' AND s.destination_id IS NULL
+          AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
+        OR (s.event_name = 'message.activity' AND EXISTS (
+          SELECT 1 FROM json_each(CASE WHEN json_valid(s.arguments_json) THEN s.arguments_json ELSE '{}' END, '$.conversationIds') c
+          WHERE c.type = 'text' AND c.value IN (${placeholders})
+        ))
         OR (s.destination_id IS NOT NULL AND EXISTS (
           SELECT 1 FROM json_each(CASE WHEN json_valid(d.conversation_ids) THEN d.conversation_ids ELSE '[]' END) c
           WHERE c.type = 'text' AND c.value IN (${placeholders})
         ))
       )`)
-      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations,...conversations)
+      .bind(connection.userId,connection.id,now,occurred,callbackHost,now,...conversations,...conversations,...conversations)
       .all<DeliveryCandidate>();
     const selected: typeof candidates.results = [];
+    const filterInput = {
+      connectionId: connection.id,
+      conversationIds: conversations,
+      text: message.content,
+      mentions: message.mentions,
+    };
     // An unavailable Provider must fail ingress before reserving the source marker.
     for (const row of candidates.results) {
-      if (row.destination_id !== null) {
+      if (row.event_name === 'message.activity') {
+        const activity = readActivityFilter(row.arguments_json, row.connection_id);
+        if (!activity || !activity.events.includes(messageEvent) || !matchesManagedWebhookFilter(activity.filter, filterInput)) continue;
+      } else if (row.destination_id !== null) {
         const filter = readManagedWebhookFilter(row.arguments_json);
-        if (!filter || !matchesManagedWebhookFilter(filter, {
-          connectionId: connection.id,
-          conversationIds: conversations,
-          text: message.content,
-          mentions: message.mentions,
-        })) continue;
+        if (!filter || !matchesManagedWebhookFilter(filter, filterInput)) continue;
       }
       if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
       else if (row.delivery_mode === 'managed') {
@@ -189,29 +199,34 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     }
     const source=crypto.randomUUID(), eventId='evt_'+crypto.randomUUID();
     const managed = selected.some(sub => sub.delivery_mode === 'managed');
-    const preview = selected.some(sub => sub.delivery_mode !== 'managed');
-    const name = own ? 'message.sent' : 'message.received';
+    const preview = selected.some(sub => sub.delivery_mode !== 'managed') ? previewData(message) : undefined;
     const managedBody = managed
-      ? JSON.stringify({ eventId, name, type: name, timestamp: data.timestamp, data: managedMessageData(item, message, eventName), cursor: null })
+      ? JSON.stringify({ eventId, name: messageEvent, type: messageEvent, timestamp: data.timestamp, data: managedMessageData(item, message, eventName), cursor: null })
       : null;
     const oversized = managedBody !== null && new TextEncoder().encode(managedBody).byteLength > 256 * 1024;
     if (oversized) drops.oversized++;
-    const previewBody = preview ? JSON.stringify({ eventId, name, timestamp: data.timestamp, data: previewData(message), cursor: null }) : null;
+    const legacyBody = preview && selected.some(sub => sub.delivery_mode !== 'managed' && sub.event_name === 'message.received')
+      ? JSON.stringify({ eventId, name: messageEvent, timestamp: data.timestamp,
+        data: { ...preview, media: data.type === 'text/plain' ? undefined : preview.media }, cursor: null })
+      : null;
+    const activityBody = preview && selected.some(sub => sub.event_name === 'message.activity')
+      ? JSON.stringify({ eventId, name: 'message.activity', timestamp: data.timestamp, data: { ...preview, event: messageEvent, direction }, cursor: null })
+      : null;
     const statements=[env.DB.prepare('INSERT OR IGNORE INTO event_sources (id,connection_id,message_id,received_at,expires_at) VALUES (?,?,?,?,?)').bind(source,connection.id,data.messageId,now,now+DAY)];
     for (const sub of selected) {
       const isManaged = sub.delivery_mode === 'managed';
       const rejected = isManaged && oversized;
-      const body = isManaged ? (rejected ? null : managedBody) : previewBody;
+      const body = isManaged ? managedBody : sub.event_name === 'message.activity' ? activityBody : legacyBody;
       statements.push(env.DB.prepare(`INSERT OR IGNORE INTO event_deliveries
         (id,source_id,subscription_id,event_id,body,state,result_code,received_at,deadline_at,expires_at,next_attempt_at)
-        SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ?
+        SELECT ?,?,?,?,?,?,?,?,?,?,? FROM event_sources source JOIN event_subscriptions s ON s.id = ? AND s.connection_id = source.connection_id
         JOIN users u ON u.id = s.user_id JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = u.id ${destinationJoin}
         WHERE source.id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ? AND u.status = 'active'
         AND COALESCE(d.delivery_mode, 'native') = ? AND ${readyCallback}
-        AND (s.destination_id IS NULL OR (s.arguments_json = ? AND d.conversation_ids = ?))
+        AND s.event_name = ? AND s.arguments_json = ? AND (s.destination_id IS NULL OR d.conversation_ids = ?)
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = s.user_id AND r.grant_id = s.grant_id AND r.expires_at > ?)`)
-        .bind(crypto.randomUUID(),source,sub.id,eventId,body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
-          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,sub.arguments_json,sub.conversation_ids,now));
+        .bind(crypto.randomUUID(),source,sub.id,eventId,rejected ? null : body,rejected ? 'failed' : 'pending',rejected ? 'payload_too_large' : null,
+          now,now+HOUR,now+DAY,now,sub.id,source,now,occurred,sub.delivery_mode,callbackHost,now,sub.event_name,sub.arguments_json,sub.conversation_ids,now));
     }
     await env.DB.batch(statements);
     const selectedAt = Date.now();

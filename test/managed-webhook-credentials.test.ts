@@ -460,6 +460,9 @@ it('renews the retained historical webhook and respects its owner stop after cle
 
   const path = '/api/connections/' + connectionId + '/subscriptions/';
   const siblingId = await seedWebhook(equivalentKeyword);
+  expect(await subscribe({}, null, undefined, [equivalentKeyword])).toMatchObject({
+    structuredContent: { data: { subscriptionId: siblingId } },
+  });
   expect((await fixture.fetch(path + siblingId, { method: 'DELETE' })).status).toBe(200);
   expect(await subscribe({}, null, undefined, [equivalentKeyword])).toMatchObject({
     structuredContent: { data: { subscriptionId: id, refreshBefore: null } },

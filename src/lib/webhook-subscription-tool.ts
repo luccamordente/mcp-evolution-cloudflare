@@ -75,7 +75,7 @@ function result(data: Record<string, unknown>, isError = false) {
 }
 
 async function findEquivalentWebhook(
-  db: D1Database, owner: EventPrincipal, principalKey: string, url: string,
+  db: D1Database, owner: EventPrincipal, principalKey: string, url: string, previousId: string,
   filter: ReturnType<typeof canonicalManagedWebhookFilter>,
 ) {
   const expected = JSON.stringify(canonicalMessageActivityArguments(filter));
@@ -83,8 +83,8 @@ async function findEquivalentWebhook(
     FROM event_subscriptions s JOIN webhook_destinations d ON d.id = s.destination_id
     WHERE s.user_id = ? AND s.grant_id = ? AND s.principal_key = ? AND s.connection_id = ?
     AND s.event_name = 'message.received' AND d.url = ? AND d.id GLOB 'mcp_*'
-    ORDER BY (s.state = 'active' AND s.expires_at > ?) DESC, s.activated_at, s.id`)
-    .bind(owner.userId, owner.grantId, principalKey, filter.connectionId, url, Date.now()).all<StoredWebhookIdentity>();
+    ORDER BY (s.state = 'active' AND s.expires_at > ?) DESC, (s.id = ?) DESC, s.activated_at, s.id`)
+    .bind(owner.userId, owner.grantId, principalKey, filter.connectionId, url, Date.now(), previousId).all<StoredWebhookIdentity>();
   return results.find(({ argumentsJson }) => {
     const stored = readManagedWebhookFilter(argumentsJson);
     return stored && JSON.stringify(canonicalMessageActivityArguments(stored)) === expected;
@@ -108,8 +108,9 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
   // The earlier Worker can read two-direction subscriptions through their original stored filter shape.
   const storedFilter = events.length === 1 ? filter : filterWithoutEvents;
   const { canonical, previous, filterStopId } = await webhookSubscriptionFingerprints(principalKey, url.href, filter);
-  const existing = previous ? await findEquivalentWebhook(env.DB, owner, principalKey, url.href, filter) : undefined;
-  if (previous && !existing && await eventSubscriptionStopped(env.DB, owner.userId, 'sub_' + previous)) {
+  const previousId = previous && 'sub_' + previous;
+  const existing = previousId ? await findEquivalentWebhook(env.DB, owner, principalKey, url.href, previousId, filter) : undefined;
+  if (previousId && !existing && await eventSubscriptionStopped(env.DB, owner.userId, previousId)) {
     return result({ code: 'subscription_unavailable', message: 'WaPilot could not subscribe with this filter and destination.' }, true);
   }
   const id = existing?.id ?? 'sub_' + canonical;

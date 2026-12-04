@@ -8,7 +8,7 @@ import { sendCallback, CallbackSenderError } from './callback-sender';
 import { z } from 'zod';
 import { eventWebhookHeaders, webhookSigningKeySchema } from './webhook-signing';
 import { cancelEventSubscriptionStatements, eventSubscriptionStopped, findEventGrants, matchesEventGrant } from './event-subscriptions';
-import { canonicalMessageActivityArguments, messageActivityArgumentsSchema, messageActivityEvents } from './managed-webhook-filter';
+import { canonicalMessageActivityArguments, messageActivityArgumentsJsonSchema, messageActivityArgumentsSchema, messageActivityEvents } from './managed-webhook-filter';
 
 const activityEvent = 'message.activity';
 const eventDefinition = {
@@ -21,7 +21,7 @@ Stop: call events/unsubscribe when the user asks to stop or the user-defined mon
 
 Change: when the user requests a subscription prompt change, first try to update it using the client's subscription-management capabilities. If updating is unsupported or fails, cancel the existing subscription via events/unsubscribe and confirm cancellation before creating a replacement with the updated prompt. Preserve the connection, filters, other instructions, deadline, and stop conditions unless the user requested changes. Monitoring starts when the replacement is activated. If recreation fails, tell the user that monitoring is inactive.`,
   delivery: ['webhook'],
-  inputSchema: z.toJSONSchema(messageActivityArgumentsSchema, { io: 'input' }),
+  inputSchema: messageActivityArgumentsJsonSchema,
   payloadSchema: {
     type: 'object',
     properties: {
@@ -210,9 +210,9 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
       }
     }
     if (!await eventAuthorizationValid(env.DB,oauth,owner,connectionId)) throw new ProtocolError(-32003,'WaPilot access is no longer available.');
+    const hash = await sha256(input.delivery.secret), encrypted = await encryptToken(input.delivery.secret,env.TOKEN_ENCRYPTION_KEY);
     const activatedAt = Date.now();
     if (activatedAt >= expires) throw callbackError('timeout');
-    const hash = await sha256(input.delivery.secret), encrypted = await encryptToken(input.delivery.secret,env.TOKEN_ENCRYPTION_KEY);
     const result = await env.DB.prepare(`UPDATE event_subscriptions SET state = 'active',
       encrypted_previous_secret = CASE WHEN state != 'active' OR expires_at <= ? THEN NULL WHEN secret_hash != ? THEN encrypted_secret WHEN previous_secret_until > ? THEN encrypted_previous_secret ELSE NULL END,
       previous_secret_until = CASE WHEN state != 'active' OR expires_at <= ? THEN NULL WHEN secret_hash != ? THEN ? WHEN previous_secret_until > ? THEN previous_secret_until ELSE NULL END,

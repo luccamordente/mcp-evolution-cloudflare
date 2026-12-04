@@ -164,7 +164,7 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
       d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
-      ${message.legacyPreviewEligible ? '' : "AND (s.event_name = 'message.activity' OR d.delivery_mode = 'managed')"}
+      ${message.legacyPreviewEligible ? '' : "AND (s.event_name = 'message.activity' OR s.destination_id IS NOT NULL)"}
       AND ${readyCallback} AND (
         (s.event_name = 'message.received' AND s.destination_id IS NULL
           AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
@@ -193,7 +193,7 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
         if (!activity || !activity.events.includes(messageEvent) || !matchesManagedWebhookFilter(activity.filter, filterInput)) continue;
       } else if (row.destination_id !== null) {
         const filter = readManagedWebhookFilter(row.arguments_json);
-        if (!filter || !matchesManagedWebhookFilter(filter, filterInput)) continue;
+        if (!filter || !filter.events.includes(messageEvent) || !matchesManagedWebhookFilter(filter, filterInput)) continue;
       }
       if (await eventAuthorizationValid(env.DB,oauth,principal(row),connection.id)) selected.push(row);
       else if (row.delivery_mode === 'managed') {

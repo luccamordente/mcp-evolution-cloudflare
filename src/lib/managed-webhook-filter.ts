@@ -15,11 +15,16 @@ const messageFilterFields = {
     .describe('Match any of these user IDs in the structured WhatsApp mentions. Accepts phone numbers, phone JIDs and LIDs.'),
 };
 
-export const managedWebhookFilterSchema = z.strictObject({ connectionId: z.uuid(), ...messageFilterFields });
-
 export const messageActivityEvents = ['message.received', 'message.sent'] as const;
 const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2)
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
+const optionalActivityEventsSchema = activityEventsSchema.optional().meta({
+  uniqueItems: true, default: [...messageActivityEvents],
+  description: 'Choose which message events to monitor. Omit to monitor both received and sent messages.',
+});
+export const managedWebhookFilterSchema = z.strictObject({
+  connectionId: z.uuid(), ...messageFilterFields, events: optionalActivityEventsSchema,
+});
 const activityFilterSchema = z.strictObject({
   connectionId: z.uuid().describe('The WaPilot connection ID owned by the subscriber.').optional(),
   ...messageFilterFields,
@@ -30,10 +35,7 @@ const storedActivitySchema = activityFilterSchema.extend({
   events: activityEventsSchema,
 });
 export const messageActivityArgumentsSchema = activityFilterSchema.extend({
-  events: activityEventsSchema.optional().meta({
-    uniqueItems: true, default: [...messageActivityEvents],
-    description: 'Choose which message events to monitor. Omit to monitor both received and sent messages.',
-  }),
+  events: optionalActivityEventsSchema,
 });
 
 // Count a surrogate pair once even in clients that compile JSON Schema patterns without the u flag.
@@ -51,7 +53,7 @@ export const messageActivityArgumentsJsonSchema = z.toJSONSchema(messageActivity
 });
 
 type ManagedWebhookFilter = z.infer<typeof managedWebhookFilterSchema>;
-type MessageFilters = Omit<ManagedWebhookFilter, 'connectionId'>;
+type MessageFilters = Omit<ManagedWebhookFilter, 'connectionId' | 'events'>;
 
 function canonicalWebhookConversation(value: string): string {
   return /^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(value)?.[1] ?? value;
@@ -78,8 +80,12 @@ function canonicalMessageFilters(filter: MessageFilters, normalizeKeyword: (valu
   };
 }
 
-export function canonicalManagedWebhookFilter(filter: ManagedWebhookFilter): ManagedWebhookFilter {
-  return { connectionId: filter.connectionId, ...canonicalMessageFilters(filter, canonicalKeyword) };
+export function canonicalManagedWebhookFilter(filter: ManagedWebhookFilter) {
+  return {
+    connectionId: filter.connectionId,
+    ...canonicalMessageFilters(filter, canonicalKeyword),
+    events: filter.events ? [...filter.events].sort() : [...messageActivityEvents],
+  };
 }
 
 export function canonicalMessageActivityArguments(input: z.infer<typeof messageActivityArgumentsSchema>) {
@@ -103,7 +109,7 @@ export function readActivityFilter(json: string, connectionId: string) {
   }
 }
 
-export function readManagedWebhookFilter(json: string): ManagedWebhookFilter | undefined {
+export function readManagedWebhookFilter(json: string) {
   try {
     const value: unknown = JSON.parse(json);
     const parsed = managedWebhookFilterSchema.safeParse(value);
@@ -113,7 +119,7 @@ export function readManagedWebhookFilter(json: string): ManagedWebhookFilter | u
   }
 }
 
-export function matchesManagedWebhookFilter(filter: ManagedWebhookFilter, message: {
+export function matchesManagedWebhookFilter(filter: MessageFilters & { connectionId: string }, message: {
   connectionId: string;
   conversationIds: readonly string[];
   text: string;

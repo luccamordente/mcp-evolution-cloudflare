@@ -31,6 +31,11 @@ it('advertises the new filter and rejects invalid requests without creating subs
       conversationIds: { type: 'array', minItems: 1, maxItems: 25 },
       keywords: { type: 'array', minItems: 1, maxItems: 20 },
       mentions: { type: 'array', minItems: 1, maxItems: 20 },
+      events: {
+        type: 'array', minItems: 1, maxItems: 2, uniqueItems: true,
+        items: { enum: ['message.received', 'message.sent'] },
+        default: ['message.received', 'message.sent'],
+      },
     },
     required: ['connectionId', 'conversationIds'],
     additionalProperties: false,
@@ -50,6 +55,10 @@ it('advertises the new filter and rejects invalid requests without creating subs
     { ...valid, mentions: [] },
     { ...valid, mentions: ['1234@g.us'] },
     { ...valid, mentions: Array.from({ length: 21 }, (_, index) => `155501001${index}`) },
+    { ...valid, events: [] },
+    { ...valid, events: ['message.received', 'message.received'] },
+    { ...valid, events: ['message.read'] },
+    { ...valid, events: null },
     { ...valid, direction: 'outbound' },
   ];
   for (const filter of invalidFilters) {
@@ -58,6 +67,33 @@ it('advertises the new filter and rejects invalid requests without creating subs
   }
   expect(await fixture.db.prepare('SELECT count(*) AS total FROM event_subscriptions WHERE grant_id = ?')
     .bind(account.grantId).first('total')).toBe(0);
+});
+
+it('renews either ordering of both events and gives each single event its own identity', async () => {
+  const account = await fixture.issue({ email: 'managed-direction-identity@example.test' });
+  const filter = { connectionId: account.connections[0], conversationIds: ['5511999999999'] };
+  const subscribe = async (events?: string[]) => {
+    const { body } = await call(account.accessToken, {
+      operation: 'subscribe', url, ttlMs: null, senderKey: null, signingKey: null,
+      filter: { ...filter, ...(events && { events }) },
+    });
+    return body.result.structuredContent.data;
+  };
+
+  const both = await subscribe(['message.sent', 'message.received']);
+  expect(both).toEqual({
+    subscriptionId: expect.stringMatching(/^sub_/), refreshBefore: null,
+    filter: { ...filter, events: ['message.received', 'message.sent'] },
+  });
+  expect(await subscribe()).toEqual(both);
+  expect(await subscribe(['message.received', 'message.sent'])).toEqual(both);
+
+  const inbound = await subscribe(['message.received']);
+  const outbound = await subscribe(['message.sent']);
+  expect(inbound.filter.events).toEqual(['message.received']);
+  expect(outbound.filter.events).toEqual(['message.sent']);
+  expect(new Set([both.subscriptionId, inbound.subscriptionId, outbound.subscriptionId]).size).toBe(3);
+  expect(await subscribe()).toEqual(both);
 });
 
 it('renews canonical filters and reserves a distinct signing key for a different filter', async () => {

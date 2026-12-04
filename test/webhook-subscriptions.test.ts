@@ -128,7 +128,7 @@ it('hides the fallback from known MCP Events clients', async () => {
   expect(catalog.result.tools.map((entry: {name:string}) => entry.name)).not.toContain(tool);
   const direct = (await call(owner.accessToken, {operation:'unsubscribe',subscriptionId:'sub_'+'0'.repeat(64)})).body;
   expect(direct.error ?? direct.result?.isError).toBeTruthy();
-  expect((await fixture.rpc(owner.accessToken, 'events/list')).body.result.events[0].name).toBe('message.received');
+  expect((await fixture.rpc(owner.accessToken, 'events/list')).body.result.events[0].name).toBe('message.activity');
 });
 
 it('clears the stored key when a watch expires and accepts renewal with a supplied key', async () => {

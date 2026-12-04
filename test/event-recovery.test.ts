@@ -20,9 +20,9 @@ afterAll(async()=>{await fixture?.runtime.dispose();});
 async function pending(email?:string) {
   const owner=await fixture.issue({email:email ?? `recovery-${sequence+1}@example.test`});sequence++;
   const hook=await fixture.webhook(owner.connections[0]);
-  const input={name:'message.received',arguments:{connectionId:owner.connections[0]},delivery:{mode:'webhook',url:`https://receiver.example.test/${sequence}`,secret}};
+  const input={name:'message.activity',arguments:{connectionId:owner.connections[0],conversationIds:['5511']},delivery:{mode:'webhook',url:`https://receiver.example.test/${sequence}`,secret}};
   const sub=await fixture.rpc(owner.accessToken,'events/subscribe',input);
-  const payload={jsonapi:{version:'1.1'},meta:{event:'Message',instanceId:hook.instanceId},data:{type:'message',id:`message-${sequence}`,attributes:{at:Date.now(),encodingFormat:'text/plain',body:{text:'Conteúdo temporário 🌎'}},relationships:{author:{data:{type:'chat',id:'5511'}}},meta:{chat:'chat',fromMe:false}}};
+  const payload={jsonapi:{version:'1.1'},meta:{event:'Message',instanceId:hook.instanceId},data:{type:'message',id:`message-${sequence}`,attributes:{at:Date.now(),encodingFormat:'text/plain',body:{text:'Conteúdo temporário 🌎'}},relationships:{author:{data:{type:'chat',id:'5511'}}},meta:{chat:'5511',fromMe:false}}};
   const response=await fixture.fetch(hook.path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
   expect(response.status).toBe(202);
   const row=await fixture.db.prepare('SELECT * FROM event_deliveries WHERE subscription_id = ?').bind(sub.body.result.id).first<Record<string,any>>();

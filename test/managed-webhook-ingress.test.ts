@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { listEventSubscriptionDeliveries } from '../src/lib/event-subscriptions';
 import { eventRuntime } from './helpers/mcp-events-runtime';
+import { seedLegacyMcpEventSubscription } from './helpers/legacy-mcp-events';
 
 const host = 'managed-ingress.example.test';
 const group = '5511999999999-1234@g.us';
@@ -51,13 +52,10 @@ async function watch(scope: string | Filter, includeNative = false,
   const managedId: string = registration.body.result.structuredContent.data.subscriptionId;
   let nativeId: string | undefined;
   if (includeNative) {
-    const native = await fixture.rpc(owner.accessToken, 'events/subscribe', {
-      name: 'message.received',
-      arguments: { connectionId, conversationId: filter.conversationIds[0] },
-      delivery: { mode: 'webhook', url: 'https://native-ingress.example.test/events', secret: nativeSecret },
+    nativeId = await seedLegacyMcpEventSubscription(fixture, owner, {
+      connectionId, conversationId: filter.conversationIds[0], email,
+      url: 'https://native-ingress.example.test/events', secret: nativeSecret,
     });
-    expect(native.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
-    nativeId = native.body.result.id;
   }
   return { hook, connectionId, otherConnectionId: owner.connections[1], managedId, nativeId, userId: owner.userId, grantId: owner.grantId, email };
 }
@@ -222,7 +220,7 @@ it('keeps group author aliases separate and sends full text only to the managed 
   }
 });
 
-it('delivers device and API sends only to managed subscriptions and deduplicates the API echo', async () => {
+it('delivers device and API sends to managed subscriptions while preserving the legacy native scope', async () => {
   const { hook, managedId, nativeId } = await watch(group, true);
   expect(await receive(hook, 'own-device', { fromMe: true })).toHaveLength(1);
   expect(await receive(hook, 'own-api', { event: 'SendMessage', fromMe: true })).toHaveLength(1);

@@ -3,6 +3,7 @@ import { Webhook, WebhookVerificationError } from 'standardwebhooks';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { decryptToken, encryptToken } from '../src/lib/crypto';
 import { eventRuntime } from './helpers/mcp-events-runtime';
+import { seedLegacyMcpEventSubscription } from './helpers/legacy-mcp-events';
 
 const name = 'manage_webhook_subscription';
 const host = 'routines.example.test';
@@ -135,11 +136,9 @@ it('migrates preexisting destination filters in place and renews the old singlet
       ]);
       seededIds.push(id);
     }
-    const registeredNative = await runtime.rpc(owner.accessToken, 'events/subscribe', {
-      name: 'message.received', arguments: oldFilter,
-      delivery: { mode: 'webhook', url: 'https://native-filter-migration.example.test/events', secret: signingKey },
+    const nativeId = await seedLegacyMcpEventSubscription(runtime, owner, {
+      ...oldFilter, email, url: 'https://native-filter-migration.example.test/events', secret: signingKey,
     });
-    const nativeId = registeredNative.body.result.id;
     expect(nativeId).toMatch(/^sub_/);
     const subscriptions = async () => (await runtime.db.prepare('SELECT * FROM event_subscriptions ORDER BY id')
       .all<{ destination_id: string | null; arguments_json: string }>()).results

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { decryptToken } from '../src/lib/crypto';
 import { eventRuntime } from './helpers/mcp-events-runtime';
+import { seedLegacyMcpEventSubscription } from './helpers/legacy-mcp-events';
 
 it('removes legacy content on upgrade, preserves identity and operational state, and completes the public event-to-send cycle', async () => {
   const callbacks: Array<{ body: string }> = [];
@@ -30,9 +31,9 @@ it('removes legacy content on upgrade, preserves identity and operational state,
     const account = await fixture.issue({ scope: 'mcp:read mcp:write' });
     const connectionId = account.connections[0];
     const hook = await fixture.webhook(connectionId);
-    const input = { name: 'message.received', arguments: { connectionId }, delivery: { mode: 'webhook', url: 'https://receiver.example.test/cycle', secret: 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=' } };
-    const subscribed = await fixture.rpc(account.accessToken, 'events/subscribe', input);
-    expect(subscribed.body.result.id).toMatch(/^sub_/);
+    await seedLegacyMcpEventSubscription(fixture, account, {
+      connectionId, url: 'https://receiver.example.test/cycle', secret: 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+    });
     const receivedAt = Date.now();
     const payload = { jsonapi: { version: '1.1' }, meta: { event: 'Message', instanceId: hook.instanceId }, data: { type: 'message', id: 'cycle-message', attributes: { at: receivedAt, encodingFormat: 'text/plain', body: { text: 'Prévia sintética' } }, relationships: { author: { data: { type: 'chat', id: 'synthetic-author' } } }, meta: { chat: 'cycle-chat', fromMe: false } } };
     const ingress = () => fixture.fetch(hook.path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });

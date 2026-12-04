@@ -32,10 +32,10 @@ it('invalidates notification secrets and previews before any external revocation
   });
   try {
     const account = await fixture.issue({ email: 'notifications@example.test', legacy: '1' });
-    const sub = await fixture.rpc(account.accessToken, 'events/subscribe', { name: 'message.received', arguments: { connectionId: account.connections[0] }, delivery: { mode: 'webhook', url: 'https://receiver.example.test/pending', secret: 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=' } });
+    const sub = await fixture.rpc(account.accessToken, 'events/subscribe', { name: 'message.activity', arguments: { connectionId: account.connections[0], conversationIds: ['5511'] }, delivery: { mode: 'webhook', url: 'https://receiver.example.test/pending', secret: 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=' } });
     expect(sub.body.result.id).toBeTruthy();
     const hook = await fixture.webhook(account.connections[0]);
-    const ingress = await fixture.fetch(hook.path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonapi: { version: '1.1' }, meta: { event: 'Message', instanceId: hook.instanceId }, data: { type: 'message', id: 'pending-preview', attributes: { at: Date.now(), encodingFormat: 'text/plain', body: { text: 'temporary private preview' } }, relationships: { author: { data: { type: 'chat', id: '5511' } } }, meta: { chat: 'chat-a', fromMe: false } } }) });
+    const ingress = await fixture.fetch(hook.path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonapi: { version: '1.1' }, meta: { event: 'Message', instanceId: hook.instanceId }, data: { type: 'message', id: 'pending-preview', attributes: { at: Date.now(), encodingFormat: 'text/plain', body: { text: 'temporary private preview' } }, relationships: { author: { data: { type: 'chat', id: '5511' } } }, meta: { chat: '5511', fromMe: false } } }) });
     expect(ingress.status).toBe(202);
     const ids = fixture.published.splice(0);
     expect(ids).toHaveLength(1);

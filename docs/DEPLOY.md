@@ -123,9 +123,19 @@ Um teste autorizado com GIF confirmou conversão real no container de produção
 
 ## Deploy automático
 
+O Workers Builds publica o Worker a cada push em `main`. Depois do build, o comando de produção aplica as migrations pendentes ao D1 e só inicia o deploy quando o Wrangler termina com sucesso.
+
+```sh
+npx --no-install wrangler d1 migrations apply DB --remote && npx --no-install wrangler deploy --keep-vars
+```
+
+As migrations de uma release precisam ser compatíveis com o Worker que serve tráfego durante o build. Se o deploy falhar depois da migration, o schema atualizado continuará em produção. O Wrangler consulta `d1_migrations` na próxima execução para identificar o que ainda falta aplicar.
+
+### Histórico de publicação
+
 Na janela autorizada de #61 em 13/11/2026, Workers Builds foi pausado e a conferência final das 23:36 UTC mostrou **`Disable builds=true`**, branch `main`, root `/`. As leituras paginadas antes das publicações conferiram 80 builds, todos parados, sem execução pendente. Comandos e filtros anteriores foram preservados; consulte o [registro operacional de #61](qa/access-return-2026-11-13.md).
 
-Como o `main` de produção ainda precisa de reconciliação com a fundação e as funcionalidades publicadas, **manter Builds pausado** até existir um `main` seguro e sua publicação automática ser validada. Reativar é uma decisão explícita separada. Não houve merge/push em `main` nesta janela. As observações abaixo são históricas e não indicam que a automação está atualmente ativa.
+Naquela janela, o Builds permaneceu pausado enquanto o `main` era reconciliado com as funcionalidades publicadas.
 
 A configuração observada anteriormente conectava o Worker ao repositório GitHub `luccamordente/mcp-evolution-cloudflare` pelo Workers Builds. Naquela configuração, pushes em `main` executavam `npm ci` e `npx wrangler deploy`, com `auto_build_enabled` ativo e sem previews.
 
@@ -427,7 +437,7 @@ Após a troca de versão, confira se todas as assinaturas com destino gerenciado
 ## Migration de `message.activity`
 
 1. Em D1 local, exercite a atualização a partir de `0018_managed_webhook_filters.sql` com assinaturas nativas legadas, destinos gerenciados e entregas já selecionadas. Confira a preservação de IDs, autorizações, vigências, referências e entregas. Rode `npm run check` e o dry-run do Worker.
-2. Após autorização de release, confira as migrations pendentes e registre o ponto de restauração do D1. Aplique `0019_message_activity.sql` antes de publicar o Worker que anuncia o novo evento. A migration amplia o conjunto de nomes aceitos no armazenamento e mantém o formato dos registros legados.
+2. Antes do merge, confira as migrations pendentes e registre o ponto de restauração do D1. O Workers Builds aplica `0019_message_activity.sql` antes de publicar o Worker que anuncia o novo evento. A migration amplia o conjunto de nomes aceitos no armazenamento e mantém o formato dos registros legados.
 3. Em cliente MCP Events autenticado, confirme que o catálogo anuncia somente `message.activity`. Selecione mais de uma conversa e filtre uma mensagem sintética por direção e conteúdo. Confirme a entrega assinada com `name: "message.activity"` e compare o tipo, a direção e o ID no receptor controlado. O aplicativo deve fornecer seu callback sem solicitar URL de rotina ao usuário. Confira renovação, cancelamento e as operações compatíveis para uma assinatura nativa legada vigente.
 4. Em caso de rollback, mantenha a migration aplicada. A revisão anterior do Worker ignora as assinaturas de `message.activity` no ingresso porque `conversation_id` fica vazio. Notificações desse evento já selecionadas seguem a política normal de entrega.
 

@@ -11,7 +11,7 @@ const secret = 'whsec_' + Buffer.alloc(32, 17).toString('base64');
 const tool = 'manage_webhook_subscription';
 type Callback = { url: string; body: string; headers: Record<string, string> };
 type ActivityArguments = {
-  connectionId?: string;
+  connectionId: string;
   conversationIds: string[];
   keywords?: string[];
   mentions?: string[];
@@ -56,6 +56,7 @@ async function emit(
     text?: string;
     format?: string;
     attachment?: Record<string, unknown>;
+    attachments?: Record<string, unknown>[];
     mentions?: string[];
     quotedMentions?: string[];
     senderAlt?: string;
@@ -74,7 +75,7 @@ async function emit(
         attributes: {
           at: options.at ?? Date.now(),
           encodingFormat: options.format ?? 'text/plain',
-          body: { text: options.text ?? 'Olá', media: options.attachment },
+          body: { text: options.text ?? 'Olá', media: options.attachment, medias: options.attachments },
         },
         relationships: {
           author: { data: { type: 'chat', id: author } },
@@ -101,7 +102,7 @@ function eventsAt(url: string) {
   return callbacks.filter(callback => callback.url === url).map(callback => JSON.parse(callback.body));
 }
 
-it('selects the same incoming and outgoing messages as the fallback across groups and direct chats', async () => {
+it('delivers the same full text and metadata as the webhook across groups and direct chats', async () => {
   const owner = await fixture.issue({ email: 'activity-parity@example.test' });
   const connectionId = owner.connections[0];
   const hook = await fixture.webhook(connectionId);
@@ -129,15 +130,18 @@ it('selects the same incoming and outgoing messages as the fallback across group
   await emit(hook, 'wrong-mention', { text: 'Invoice', mentions: ['999999@lid'] });
   await emit(hook, 'wrong-direction-for-api', { event: 'SendMessage', text: 'Invoice', mentions: [author] });
 
-  const preview = '🌱'.repeat(1999) + 'á';
-  const caption = preview + '🌵 CAFE\u0301+';
+  const caption = '🌱'.repeat(2000) + '🌵 CAFE\u0301+';
   const captionAt = Date.now();
   await emit(hook, 'group-caption', {
     text: caption,
     at: captionAt,
     format: 'application/zip',
-    attachment: { fileName: 'fixture.zip', fileSize: 20, url: 'https://files.example.test/private' },
+    attachments: [
+      { fileName: 'fixture.zip', fileSize: 20, url: 'https://files.example.test/private' },
+      { encodingFormat: 'image/jpeg', fileName: 'foto.jpg', fileSize: 10, content: 'private bytes' },
+    ],
     mentions: [mentionedPhone + ':2@s.whatsapp.net'],
+    quotedMentions: [author],
   });
   await emit(hook, 'direct-incoming', {
     chat: directChat, text: 'INVOICE', mentions: [author], senderAlt: phone + ':3@s.whatsapp.net',
@@ -161,27 +165,103 @@ it('selects the same incoming and outgoing messages as the fallback across group
     data: {
       event: 'message.received', direction: 'inbound', connectionId, conversationId: group,
       messageId: 'group-caption', author, timestamp: new Date(captionAt).toISOString(), type: 'application/zip',
-      preview, previewTruncated: true, media: { mimeType: 'application/zip', fileName: 'fixture.zip', size: 20 },
+      text: caption, mentions: [mentionedPhone + ':2@s.whatsapp.net'], quotedId: 'quoted',
+      media: { mimeType: 'application/zip', fileName: 'fixture.zip', size: 20 },
+      attachments: [
+        { mimeType: 'application/zip', fileName: 'fixture.zip', size: 20 },
+        { mimeType: 'image/jpeg', fileName: 'foto.jpg', size: 10 },
+      ],
     },
     cursor: null,
   });
   expect(nativeEvents.find(event => event.data.messageId === 'direct-api-send')).toMatchObject({
     name: 'message.activity',
-    data: { event: 'message.sent', direction: 'outbound', conversationId: directChat, preview: 'Invoice', previewTruncated: false },
+    data: { event: 'message.sent', direction: 'outbound', conversationId: directChat, text: 'Invoice',
+      recipientAlt: phone + '@s.whatsapp.net', source: 'api' },
   });
   expect(nativeEvents.find(event => event.data.messageId === 'direct-incoming')).toMatchObject({
-    data: { media: { mimeType: 'text/plain', fileName: 'invoice.txt', size: 7 } },
+    data: { senderAlt: phone + ':3@s.whatsapp.net', media: { mimeType: 'text/plain', fileName: 'invoice.txt', size: 7 } },
   });
-  expect(fallbackEvents.find(event => event.data.messageId === 'group-caption')).toMatchObject({
-    name: 'message.received', data: { text: caption },
+  for (const nativeEvent of nativeEvents) {
+    const { event, ...data } = nativeEvent.data;
+    expect(fallbackEvents.find(received => received.data.messageId === data.messageId)).toEqual({
+      eventId: nativeEvent.eventId, name: 'message.activity', type: event, timestamp: nativeEvent.timestamp, data, cursor: null,
+    });
+  }
+});
+
+it('advertises the full message data contract in events/list', async () => {
+  const owner = await fixture.issue({ email: 'activity-discovery@example.test' });
+  const { body } = await fixture.rpc(owner.accessToken, 'events/list');
+  expect(body.result.events.map((event: { name: string }) => event.name)).toEqual(['message.activity']);
+  const { description, payloadSchema } = body.result.events[0];
+  expect(description).toContain('256 KiB');
+  expect(payloadSchema).toMatchObject({
+    type: 'object',
+    required: expect.arrayContaining(['event', 'direction', 'text']),
+    additionalProperties: false,
+    properties: {
+      event: { type: 'string', enum: ['message.received', 'message.sent'] },
+      direction: { type: 'string', enum: ['inbound', 'outbound'] },
+      text: { type: 'string' },
+      senderAlt: { type: 'string', maxLength: 200 },
+      recipientAlt: { type: 'string', maxLength: 200 },
+      quotedId: { type: 'string', maxLength: 200 },
+      mentions: { type: 'array', items: { type: 'string', maxLength: 200 } },
+      source: { type: 'string', enum: ['api'] },
+      media: { type: 'object', additionalProperties: false },
+      attachments: { type: 'array', minItems: 2, items: { type: 'object', additionalProperties: false } },
+    },
+  });
+  expect(payloadSchema.properties.attachments.items).toEqual(payloadSchema.properties.media);
+  expect(payloadSchema.properties.text).not.toHaveProperty('maxLength');
+  expect(payloadSchema.properties).not.toHaveProperty('preview');
+  expect(payloadSchema.properties).not.toHaveProperty('previewTruncated');
+});
+
+it('delivers exactly 256 KiB and records an oversized native notification without sending it', async () => {
+  const owner = await fixture.issue();
+  const connectionId = owner.connections[0];
+  const hook = await fixture.webhook(connectionId);
+  const native = subscription('size-boundary', { connectionId, conversationIds: [group] });
+  const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
+  expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  const nativeCallbacks = () => callbacks.filter(callback => callback.url === native.delivery.url);
+
+  await emit(hook, 'boundary-probe', { text: '' });
+  await drain();
+  expect(nativeCallbacks()).toHaveLength(1);
+  const limit = 256 * 1024;
+  const remaining = limit - Buffer.byteLength(nativeCallbacks()[0].body);
+  // The IDs have the same length. Each emoji and escaped quote add six bytes to the serialized envelope.
+  const text = '🌱"'.repeat(Math.floor(remaining / 6)) + 'x'.repeat(remaining % 6);
+  await emit(hook, 'boundary-above', { text: text + 'x' });
+  expect(fixture.published).toHaveLength(0);
+  await drain();
+  expect(nativeCallbacks()).toHaveLength(1);
+
+  await emit(hook, 'boundary-exact', { text });
+  await drain();
+  expect(nativeCallbacks()).toHaveLength(2);
+  const delivered = nativeCallbacks()[1].body;
+  expect(Buffer.byteLength(delivered)).toBe(limit);
+  expect(JSON.parse(delivered).data.text === text).toBe(true);
+
+  const activity = await fixture.fetch(`/api/connections/${connectionId}/subscriptions/${registered.body.result.id}`);
+  expect(activity.status).toBe(200);
+  expect(await activity.json()).toMatchObject({
+    deliveries: expect.arrayContaining([
+      expect.objectContaining({ messageId: 'boundary-exact', state: 'accepted', attempts: 1 }),
+      expect.objectContaining({ messageId: 'boundary-above', state: 'failed', result: 'payload_too_large', attempts: 0 }),
+    ]),
   });
 });
 
 it('selects only the requested direction without requiring keywords or mentions', async () => {
   const owner = await fixture.issue({ email: 'activity-direction@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
-  const receiveOnly = subscription('direction-inbound', { conversationIds: [group], events: ['message.received'] });
-  const sendOnly = subscription('direction-outbound', { conversationIds: [group], events: ['message.sent'] });
+  const receiveOnly = subscription('direction-inbound', { connectionId: owner.connections[0], conversationIds: [group], events: ['message.received'] });
+  const sendOnly = subscription('direction-outbound', { connectionId: owner.connections[0], conversationIds: [group], events: ['message.sent'] });
   for (const input of [receiveOnly, sendOnly]) {
     const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', input);
     expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
@@ -203,7 +283,7 @@ it('selects only the requested direction without requiring keywords or mentions'
 it('starts replacement coverage at activation and excludes messages from the gap', async () => {
   const owner = await fixture.issue({ email: 'activity-gap@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
-  const native = subscription('replacement', { conversationIds: [group] });
+  const native = subscription('replacement', { connectionId: owner.connections[0], conversationIds: [group] });
   const original = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
   expect(original.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
   const cancelled = await fixture.rpc(owner.accessToken, 'events/unsubscribe', {
@@ -232,8 +312,9 @@ it('starts replacement coverage at activation and excludes messages from the gap
 it('publishes only the matching subscription still active when fanout is stored', async () => {
   const owner = await fixture.issue({ email: 'activity-fanout-expiry@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
-  const expired = subscription('expired-at-fanout', { conversationIds: [group] });
-  const control = subscription('active-at-fanout', { conversationIds: [group] });
+  const filter = { connectionId: owner.connections[0], conversationIds: [group] };
+  const expired = subscription('expired-at-fanout', filter);
+  const control = subscription('active-at-fanout', filter);
   const ingressAt = Date.now() - 1_000;
   const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', expired);
   expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
@@ -258,8 +339,9 @@ it('publishes only the matching subscription still active when fanout is stored'
 it('renews and cancels equivalent keywords whose case normalization expands past 100 points', async () => {
   const owner = await fixture.issue({ email: 'activity-expanded-filter@example.test' });
   const hook = await fixture.webhook(owner.connections[0]);
-  const original = subscription('expanded-keyword', { conversationIds: [group], keywords: ['A'.repeat(99) + 'İ'] });
-  const equivalent = subscription('expanded-keyword', { conversationIds: [group], keywords: ['a'.repeat(99) + 'İ'] });
+  const filter = { connectionId: owner.connections[0], conversationIds: [group] };
+  const original = subscription('expanded-keyword', { ...filter, keywords: ['A'.repeat(99) + 'İ'] });
+  const equivalent = subscription('expanded-keyword', { ...filter, keywords: ['a'.repeat(99) + 'İ'] });
   const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', original);
   expect(registered.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
   expect((await fixture.rpc(owner.accessToken, 'events/subscribe', equivalent)).body)

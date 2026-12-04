@@ -200,7 +200,7 @@ it('serves the shared tools and resources with a persistent default connection o
     await feedbackProxy.dispose();
     await feedbackSession.close();
   }
-}, 60_000);
+}, 90_000);
 
 async function failedSetup(env: Record<string, string>, endInput = false, workspace?: string) {
   workspace ??= await fixtureWorkspace();

@@ -438,3 +438,5 @@ Após a troca de versão, confira se todas as assinaturas com destino gerenciado
 3. Atualize a descoberta do aplicativo. Confira `connectionId` no novo cadastro nativo, a renovação de uma assinatura implícita vigente com os argumentos originais e a vigência sem expiração com `refreshBefore: null`. Compare texto e metadados com o webhook e confira que corpos serializados acima de 256 KiB registram falha sem chamar o destino. Encerre a assinatura de teste.
 
 A #85 reutiliza o schema da migration `0019_message_activity.sql`. Execute migrations remotas e publicação somente na etapa de release autorizada.
+
+Ao restaurar uma versão anterior à #85, verifique a cobertura das assinaturas com uma única direção. O leitor anterior ignora os registros com `filter.events` e retoma a seleção dessas assinaturas quando o Worker compatível volta ao tráfego. Registros que acompanham ambas as direções mantêm o filtro compatível com a revisão anterior.

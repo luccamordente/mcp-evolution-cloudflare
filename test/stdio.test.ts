@@ -252,8 +252,9 @@ it('exits promptly when stdin closes during setup', async () => {
   const upstream = createServer(() => {});
   await new Promise<void>((done) => upstream.listen(0, '127.0.0.1', done));
   cleanup.push(async () => { upstream.closeAllConnections(); await new Promise<void>((done) => upstream.close(() => done())); });
+  const workspace = await fixtureWorkspace();
   const start = Date.now();
-  const result = await failedSetup({ EVOLUTION_BASE_URL: `http://127.0.0.1:${(upstream.address() as { port: number }).port}`, LOCAL_INSTANCE_ID: 'fixture-instance', LOCAL_INSTANCE_TOKEN: 'fixture-secret' }, true);
+  const result = await failedSetup({ EVOLUTION_BASE_URL: `http://127.0.0.1:${(upstream.address() as { port: number }).port}`, LOCAL_INSTANCE_ID: 'fixture-instance', LOCAL_INSTANCE_TOKEN: 'fixture-secret' }, true, workspace);
   expect(result.code).toBe(0);
   expect(result.stdout).toBe('');
   expect(Date.now() - start).toBeLessThan(2000);

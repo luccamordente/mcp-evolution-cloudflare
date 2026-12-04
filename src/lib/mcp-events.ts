@@ -7,7 +7,7 @@ import { encryptToken } from './crypto';
 import { sendCallback, CallbackSenderError } from './callback-sender';
 import { z } from 'zod';
 import { eventWebhookHeaders, webhookSigningKeySchema } from './webhook-signing';
-import { cancelEventSubscriptionStatements, eventSubscriptionStopped, findEventGrants, matchesEventGrant } from './event-subscriptions';
+import { cancelEventSubscriptionStatements, eventSubscriptionStopped, findEventGrants, matchesEventGrant, subscriptionExpiresAt, subscriptionExpiryDate } from './event-subscriptions';
 import { canonicalMessageActivityArguments, messageActivityArgumentsJsonSchema, messageActivityArgumentsSchema, messageActivityEvents } from './managed-webhook-filter';
 
 const activityEvent = 'message.activity';
@@ -97,7 +97,6 @@ export async function cleanupEventSubscriptions(db: D1Database, now = Date.now()
   ]);
 }
 
-const lifetime = 7 * 86400000;
 const verificationLifetime = 5 * 60000;
 export const EVENT_SECRET_ROTATION_MS = 5 * 60000;
 const legacyEvent = 'message.received';
@@ -170,11 +169,14 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
     const stopped = () => new ProtocolError(-32003, 'The WaPilot account owner ended this subscription.');
     if (await eventSubscriptionStopped(env.DB, owner.userId, id)) throw stopped();
     const legacy = input.name === legacyEvent;
+    const renewalOnly = legacy || input.arguments.connectionId === undefined;
     const lookup = env.DB.prepare(`SELECT connection_id, state, version, expires_at FROM event_subscriptions
       WHERE id = ? AND user_id = ? AND event_name = ? AND destination_id IS NULL`).bind(id,owner.userId,input.name);
     let row = await lookup.first<SubscriptionRow>();
-    if (legacy && (row?.state !== 'active' || row.expires_at <= Date.now())) {
-      throw new ProtocolError(-32602,'WaPilot can only renew an active message.received subscription. Use message.activity for new subscriptions.');
+    if (renewalOnly && (row?.state !== 'active' || row.expires_at <= Date.now())) {
+      throw new ProtocolError(-32602,legacy
+        ? 'WaPilot can only renew an active message.received subscription. Use message.activity for new subscriptions.'
+        : 'WaPilot requires connectionId for a new message.activity subscription.');
     }
     let connectionId = row?.connection_id;
     if (!connectionId) {
@@ -182,7 +184,8 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
       catch { throw new ProtocolError(-32602,'WaPilot could not find an available connection.'); }
     }
     if (!await eventAuthorizationValid(env.DB,oauth,owner,connectionId)) throw new ProtocolError(-32003,'WaPilot access is no longer available.');
-    const now = Date.now(), expires = now+Math.min(input.ttlMs ?? lifetime,lifetime);
+    const now = Date.now();
+    const expires = subscriptionExpiresAt(now,legacy && input.ttlMs === null ? undefined : input.ttlMs);
     if (!row) {
       await env.DB.prepare(`INSERT OR IGNORE INTO event_subscriptions (id,user_id,provider_user_id,grant_id,client_id,resource,principal_key,connection_id,event_name,arguments_json,conversation_id,callback_url,state,expires_at)
         SELECT ?,?,?,?,?,?,?,?,?,?, '', ?, 'pending',? WHERE NOT EXISTS (SELECT 1 FROM event_subscription_stops WHERE subscription_id = ?)`)
@@ -213,7 +216,7 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
     const hash = await sha256(input.delivery.secret), encrypted = await encryptToken(input.delivery.secret,env.TOKEN_ENCRYPTION_KEY);
     const activationRequestedAt = Date.now();
     if (activationRequestedAt >= expires) throw callbackError('timeout');
-    // Use the statement clock for legacy renewal eligibility and the start of new coverage.
+    // Use the statement clock for renewal-only eligibility and the start of new coverage.
     const result = await env.DB.prepare(`WITH activation_clock (instant) AS (
       SELECT MAX(?, CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER))
     )
@@ -228,12 +231,12 @@ export function registerMcpEvents(server: McpServer, env: Env, user: Authenticat
       AND EXISTS (SELECT 1 FROM users u JOIN whatsapp_connections c ON c.user_id = u.id WHERE u.id = event_subscriptions.user_id AND u.status = 'active' AND c.id = event_subscriptions.connection_id)
       AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = event_subscriptions.user_id AND r.grant_id = event_subscriptions.grant_id AND r.expires_at > instant)
       AND NOT EXISTS (SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id = event_subscriptions.id)`)
-      .bind(activationRequestedAt,hash,hash,EVENT_SECRET_ROTATION_MS,encrypted,hash,cached?.verified_until ?? null,verificationLifetime,expires,id,row.version,hash,expires,legacy ? 1 : 0).run();
+      .bind(activationRequestedAt,hash,hash,EVENT_SECRET_ROTATION_MS,encrypted,hash,cached?.verified_until ?? null,verificationLifetime,expires,id,row.version,hash,expires,renewalOnly ? 1 : 0).run();
     if (!result.meta.changes) {
       if (await eventSubscriptionStopped(env.DB, owner.userId, id)) throw stopped();
       throw callbackError('superseded');
     }
-    return {id,refreshBefore:new Date(expires).toISOString(),cursor:null,truncated:false};
+    return {id,refreshBefore:subscriptionExpiryDate(expires),cursor:null,truncated:false};
   }));
   server.server.setRequestHandler('events/unsubscribe', {params:unsubscribeSchema}, async input => guarded(async () => {
     const owner = await principal(), {id} = await identity(input,owner);

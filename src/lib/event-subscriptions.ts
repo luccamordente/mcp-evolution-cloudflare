@@ -5,8 +5,13 @@ import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
 const pageSize = 20;
+const maximumSubscriptionLifetime = 7 * 86_400_000;
 // Keep the indexed expiry column and its ordering for subscriptions without a deadline.
 export const NO_SUBSCRIPTION_EXPIRY = Number.MAX_SAFE_INTEGER;
+
+export function subscriptionExpiresAt(now: number, ttlMs: number | null | undefined): number {
+  return ttlMs === null ? NO_SUBSCRIPTION_EXPIRY : now + Math.min(ttlMs ?? maximumSubscriptionLifetime, maximumSubscriptionLifetime);
+}
 
 export function subscriptionExpiryDate(expiresAt: number): string | null {
   return expiresAt === NO_SUBSCRIPTION_EXPIRY ? null : new Date(expiresAt).toISOString();

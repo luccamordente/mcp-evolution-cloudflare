@@ -5,7 +5,7 @@ import type { AuthenticatedUser, Env } from '../types';
 import { encryptToken } from './crypto';
 import { sha256 } from './db';
 import { EVENT_SECRET_ROTATION_MS, eventAuthorizedGrant, resolveEventPrincipal, type EventPrincipal } from './mcp-events';
-import { cancelEventSubscriptionStatements, isEventSubscriptionId, NO_SUBSCRIPTION_EXPIRY, subscriptionExpiryDate } from './event-subscriptions';
+import { cancelEventSubscriptionStatements, isEventSubscriptionId, subscriptionExpiresAt, subscriptionExpiryDate } from './event-subscriptions';
 import { canonicalManagedWebhookFilter, managedWebhookFilterSchema } from './managed-webhook-filter';
 import { webhookSigningKeySchema } from './webhook-signing';
 import { isNativeWebhookClient, routineUrl } from './webhook-destinations';
@@ -76,7 +76,6 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
   const identity = await sha256(JSON.stringify([principalKey, 'bearer', url.href, 'message.received', identityFilter]));
   const id = 'sub_' + identity;
   const destinationId = 'mcp_' + identity;
-  const maximum = 7 * 86400000;
   const canary = env.WEBHOOK_MANAGED_CANARY_GRANT_ID;
   for (let attempt = 0; attempt < 3; attempt++) {
     const current = await env.DB.prepare(`SELECT version, delivery_mode, delivery_enabled, bearer_enabled, encrypted_key, signing_key_hash,
@@ -90,7 +89,7 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
       throw new Error('Sender key unavailable');
     }
     const now = Date.now();
-    const expiresAt = input.ttlMs === null ? NO_SUBSCRIPTION_EXPIRY : now + Math.min(input.ttlMs ?? maximum, maximum);
+    const expiresAt = subscriptionExpiresAt(now, input.ttlMs);
     const [sender, signing] = await Promise.all([
       input.senderKey === null ? null : input.senderKey === undefined && current?.encrypted_key
         ? current.encrypted_key : encryptToken(input.senderKey ?? randomKey(), env.TOKEN_ENCRYPTION_KEY),

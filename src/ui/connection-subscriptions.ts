@@ -173,10 +173,11 @@ export const subscriptionScript = `
     const label = statusLabel(item);
     const tone = item.state === 'active' ? (item.authorization === 'valid' ? ' is-active' : ' is-warning') : '';
     const webhook = item.deliveryKind === 'webhook';
-    const trigger = webhook ? 'Nova mensagem' : item.eventName === 'message.received' ? 'Nova mensagem recebida' : item.eventName;
-    const conversationIds = webhook ? item.conversationIds : item.conversationId ? [item.conversationId] : [];
+    const hasConversationList = webhook || item.eventName === 'message.activity';
+    const trigger = hasConversationList ? 'Nova mensagem' : 'Nova mensagem recebida';
+    const conversationIds = hasConversationList ? item.conversationIds : item.conversationId ? [item.conversationId] : [];
     const scope = conversationIds.length > 1 ? conversationIds.length + ' conversas específicas'
-      : conversationIds.length === 1 ? 'Uma conversa específica' : webhook ? 'Filtro indisponível' : 'Todas as conversas';
+      : conversationIds.length === 1 ? 'Uma conversa específica' : hasConversationList ? 'Filtro indisponível' : 'Todas as conversas';
     const destination = webhook ? webhookDestinationLabel(item.destination) : item.callbackUrl;
     return '<details class="subscription-details" data-subscription="' + escapeHtml(item.id) + '">'
       + '<summary><span class="subscription-identity"><span><span class="subscription-name">' + escapeHtml(item.appName)

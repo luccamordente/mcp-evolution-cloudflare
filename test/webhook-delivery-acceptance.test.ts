@@ -55,7 +55,9 @@ it('delivers only the selected chat after the original expiry, matches a verifie
   const initialRequests = requests.length;
   const { owner, url, filter, emit, call, subscriptionId, refreshBefore } = await watch();
   const extended = await call({ operation: 'subscribe', url, senderKey: key, filter, ttlMs: null });
-  expect(extended.result.structuredContent.data).toEqual({ subscriptionId, filter, refreshBefore: null });
+  expect(extended.result.structuredContent.data).toEqual({
+    subscriptionId, filter: { ...filter, events: ['message.received', 'message.sent'] }, refreshBefore: null,
+  });
   const afterExpiry = Date.parse(refreshBefore) + 1;
   await fixture.clock(afterExpiry);
   try {
@@ -72,7 +74,7 @@ it('delivers only the selected chat after the original expiry, matches a verifie
       headers: expect.objectContaining({ 'webhook-signature': expect.stringMatching(/^v1,/) }),
     }]);
     expect(JSON.parse(String(requests[initialRequests].body))).toMatchObject({
-      name: 'message.received', data: { messageId: 'match', direction: 'inbound', text: 'Preview match' },
+      name: 'message.activity', type: 'message.received', data: { messageId: 'match', direction: 'inbound', text: 'Preview match' },
     });
     expect(await delivery(jobs[0])).toMatchObject({ state: 'accepted', body: null });
     const stopped = await emit('pending-before-stop', conversationId);

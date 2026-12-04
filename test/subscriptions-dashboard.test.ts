@@ -26,10 +26,19 @@ it('shows only the selected owner’s subscriptions and delivery metadata, and k
     const connectionId = owner.connections[0];
     const url = 'https://receiver.example.test/callback/path?key=fixture-only';
     const secret = 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
-    const input = { name: 'message.received', arguments: { connectionId, conversationId: 'conversation-a' }, delivery: { mode: 'webhook', url, secret } };
+    const conversationIds = ['5511999999999', '120000000000000001@g.us'];
+    const input = {
+      name: 'message.activity',
+      arguments: { connectionId, conversationIds, keywords: ['private-term'] },
+      delivery: { mode: 'webhook', url, secret },
+    };
     const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', input);
+    expect(registered.body.result).toMatchObject({ id: expect.stringMatching(/^sub_/) });
     const id = registered.body.result.id as string;
-    const sibling = await fixture.rpc(owner.accessToken, 'events/subscribe', { ...input, arguments: { connectionId, conversationId: 'conversation-b' } });
+    const sibling = await fixture.rpc(owner.accessToken, 'events/subscribe', {
+      ...input, arguments: { connectionId, conversationIds: ['5511888888888'] },
+    });
+    expect(sibling.body.result).toMatchObject({ id: expect.stringMatching(/^sub_/) });
     const detailPath = path(connectionId) + '/' + id;
     const now = Date.now();
     await fixture.db.batch(Array.from({length: 22}, (_, index) => {
@@ -48,14 +57,17 @@ it('shows only the selected owner’s subscriptions and delivery metadata, and k
     expect(subscriptions).toHaveLength(2);
     expect(subscriptions.find(item => item.id === id)).toMatchObject({
       id, appName: 'Fixture', authorizationId: owner.grantId, authorization: 'valid', state: 'active', deliveryKind: 'signed', callbackUrl: url,
-      conversationId: 'conversation-a', eventName: input.name, activatedAt: expect.any(String), expiresAt: expect.any(String),
+      conversationIds: [...conversationIds].sort(), eventName: input.name, activatedAt: expect.any(String), expiresAt: expect.any(String),
     });
-    expect(JSON.stringify(subscriptions)).not.toMatch(/encrypted_secret|providerUserId|whsec_/);
+    expect(JSON.stringify(subscriptions)).not.toMatch(/encrypted_secret|providerUserId|whsec_|private-term/);
     expect((await fixture.fetch(path(owner.connections[1]) + '/' + id)).status).toBe(404);
     expect((await fixture.fetch(path(foreign.connections[0]))).status).toBe(404);
     expect((await fixture.fetch(path(owner.connections[1]) + '/' + id, { method: 'DELETE' })).status).toBe(404);
 
-    const details = await (await fixture.fetch(detailPath)).json() as { deliveries: Array<{ messageId: string }>; nextCursor: string };
+    const details = await (await fixture.fetch(detailPath)).json() as {
+      subscription: { conversationIds: string[] }; deliveries: Array<{ messageId: string }>; nextCursor: string;
+    };
+    expect(details.subscription.conversationIds).toEqual([...conversationIds].sort());
     expect(details.deliveries).toHaveLength(20);
     expect(details.deliveries[0]).toMatchObject({ messageId: 'message-0', state: 'pending', result: 'unavailable', attempts: 2, receivedAt: new Date(now).toISOString() });
     expect(JSON.stringify(details)).not.toContain('private-preview');

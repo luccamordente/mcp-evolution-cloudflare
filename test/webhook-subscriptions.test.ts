@@ -31,6 +31,11 @@ it('advertises the new filter and rejects invalid requests without creating subs
       conversationIds: { type: 'array', minItems: 1, maxItems: 25 },
       keywords: { type: 'array', minItems: 1, maxItems: 20 },
       mentions: { type: 'array', minItems: 1, maxItems: 20 },
+      events: {
+        type: 'array', minItems: 1, maxItems: 2, uniqueItems: true,
+        items: { enum: ['message.received', 'message.sent'] },
+        default: ['message.received', 'message.sent'],
+      },
     },
     required: ['connectionId', 'conversationIds'],
     additionalProperties: false,
@@ -50,6 +55,10 @@ it('advertises the new filter and rejects invalid requests without creating subs
     { ...valid, mentions: [] },
     { ...valid, mentions: ['1234@g.us'] },
     { ...valid, mentions: Array.from({ length: 21 }, (_, index) => `155501001${index}`) },
+    { ...valid, events: [] },
+    { ...valid, events: ['message.received', 'message.received'] },
+    { ...valid, events: ['message.read'] },
+    { ...valid, events: null },
     { ...valid, direction: 'outbound' },
   ];
   for (const filter of invalidFilters) {
@@ -58,6 +67,93 @@ it('advertises the new filter and rejects invalid requests without creating subs
   }
   expect(await fixture.db.prepare('SELECT count(*) AS total FROM event_subscriptions WHERE grant_id = ?')
     .bind(account.grantId).first('total')).toBe(0);
+});
+
+it('advertises both successful result shapes and preserves the structured and text results', async () => {
+  const account = await fixture.issue();
+  const catalog = (await fixture.rpc(account.accessToken, 'tools/list')).body.result.tools;
+  const { outputSchema } = catalog.find((entry: { name: string }) => entry.name === tool);
+  expect(outputSchema).toMatchObject({
+    type: 'object', required: ['data'],
+    properties: { data: { anyOf: [
+      {
+        required: ['subscriptionId', 'filter', 'refreshBefore'],
+        properties: {
+          subscriptionId: { type: 'string' },
+          filter: {
+            required: ['connectionId', 'conversationIds', 'events'],
+            properties: {
+              connectionId: { type: 'string', format: 'uuid' },
+              conversationIds: { type: 'array' },
+              keywords: { type: 'array' },
+              mentions: { type: 'array' },
+              events: { type: 'array', uniqueItems: true, items: { enum: ['message.received', 'message.sent'] } },
+            },
+          },
+          refreshBefore: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
+        },
+      },
+      {
+        required: ['subscriptionId', 'state'],
+        properties: { subscriptionId: { type: 'string' }, state: { const: 'cancelled' } },
+      },
+    ] } },
+  });
+
+  const filter = { connectionId: account.connections[0], conversationIds: ['5511999999999'], keywords: ['invoice'] };
+  const subscribe = { operation: 'subscribe', url, ttlMs: null, filter };
+  const { result: subscribed } = (await call(account.accessToken, subscribe)).body;
+  expect(subscribed.structuredContent).toEqual({
+    data: { subscriptionId: expect.stringMatching(/^sub_/), filter: { ...filter, events: ['message.received', 'message.sent'] }, refreshBefore: null },
+  });
+  expect(JSON.parse(subscribed.content[0].text)).toEqual(subscribed.structuredContent);
+
+  const { subscriptionId } = subscribed.structuredContent.data;
+  const { result: cancelled } = (await call(account.accessToken, { operation: 'unsubscribe', subscriptionId })).body;
+  expect(cancelled.structuredContent).toEqual({ data: { subscriptionId, state: 'cancelled' } });
+  expect(JSON.parse(cancelled.content[0].text)).toEqual(cancelled.structuredContent);
+
+  const { result: rejected } = (await call(account.accessToken, { ...subscribe, url: 'https://other.example/test' })).body;
+  expect(rejected).toMatchObject({
+    isError: true, structuredContent: { data: { code: 'invalid_subscription', message: expect.any(String) } },
+  });
+  expect(JSON.parse(rejected.content[0].text)).toEqual(rejected.structuredContent);
+});
+
+it('renews either ordering of both events and gives each single event its own identity', async () => {
+  const account = await fixture.issue({ email: 'managed-direction-identity@example.test' });
+  const filter = { connectionId: account.connections[0], conversationIds: ['5511999999999'] };
+  const subscribe = async (events?: string[]) => {
+    const { body } = await call(account.accessToken, {
+      operation: 'subscribe', url, ttlMs: null, senderKey: null, signingKey: null,
+      filter: { ...filter, ...(events && { events }) },
+    });
+    return body.result.structuredContent.data;
+  };
+  const storedFilter = async (subscriptionId: string) => {
+    const json = await fixture.db.prepare('SELECT arguments_json FROM event_subscriptions WHERE id = ?')
+      .bind(subscriptionId).first<string>('arguments_json');
+    return JSON.parse(json ?? 'null');
+  };
+
+  const both = await subscribe(['message.sent', 'message.received']);
+  expect(both).toEqual({
+    subscriptionId: expect.stringMatching(/^sub_/), refreshBefore: null,
+    filter: { ...filter, events: ['message.received', 'message.sent'] },
+  });
+  expect(await storedFilter(both.subscriptionId)).toEqual(filter);
+  expect(await subscribe()).toEqual(both);
+  expect(await subscribe(['message.received', 'message.sent'])).toEqual(both);
+  expect(await storedFilter(both.subscriptionId)).toEqual(filter);
+
+  const inbound = await subscribe(['message.received']);
+  const outbound = await subscribe(['message.sent']);
+  expect(inbound.filter.events).toEqual(['message.received']);
+  expect(outbound.filter.events).toEqual(['message.sent']);
+  expect(await storedFilter(inbound.subscriptionId)).toEqual(inbound.filter);
+  expect(await storedFilter(outbound.subscriptionId)).toEqual(outbound.filter);
+  expect(new Set([both.subscriptionId, inbound.subscriptionId, outbound.subscriptionId]).size).toBe(3);
+  expect(await subscribe()).toEqual(both);
 });
 
 it('renews canonical filters and reserves a distinct signing key for a different filter', async () => {
@@ -128,7 +224,7 @@ it('hides the fallback from known MCP Events clients', async () => {
   expect(catalog.result.tools.map((entry: {name:string}) => entry.name)).not.toContain(tool);
   const direct = (await call(owner.accessToken, {operation:'unsubscribe',subscriptionId:'sub_'+'0'.repeat(64)})).body;
   expect(direct.error ?? direct.result?.isError).toBeTruthy();
-  expect((await fixture.rpc(owner.accessToken, 'events/list')).body.result.events[0].name).toBe('message.received');
+  expect((await fixture.rpc(owner.accessToken, 'events/list')).body.result.events[0].name).toBe('message.activity');
 });
 
 it('clears the stored key when a watch expires and accepts renewal with a supplied key', async () => {

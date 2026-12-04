@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { decryptToken } from '../src/lib/crypto';
-import { createHmac } from 'node:crypto';
+import { decryptToken, encryptToken } from '../src/lib/crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { eventRuntime } from './helpers/mcp-events-runtime';
+import { seedLegacyMcpEventSubscription } from './helpers/legacy-mcp-events';
 
 const secret = 'whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
 const callback = 'https://receiver.example.test/callback';
@@ -28,18 +29,91 @@ beforeAll(async () => {
 });
 afterAll(async () => { await fixture?.runtime.dispose(); });
 
-it('discovers message.received through authenticated stateless MCP on the pinned SDK', async () => {
+it('discovers only message.activity through authenticated stateless MCP on the pinned SDK', async () => {
   const discovery = await fixture.rpc(account.accessToken,'server/discover');
   expect(discovery.response.status).toBe(200);
   expect(discovery.body.result).toMatchObject({supportedVersions:['2026-07-28'],capabilities:{events:{}}});
   expect(discovery.response.headers.get('Mcp-Session-Id')).toBeNull();
   const catalog = await fixture.rpc(account.accessToken,'events/list');
-  expect(catalog.body.result.events).toMatchObject([{name:'message.received',delivery:['webhook']}]);
+  expect(catalog.body.result.events).toHaveLength(1);
+  expect(catalog.body.result.events[0]).toMatchObject({
+    name:'message.activity',delivery:['webhook'],
+    inputSchema:{required:['connectionId','conversationIds'],additionalProperties:false,properties:{
+      connectionId:{type:'string',format:'uuid'},
+      conversationIds:{minItems:1,maxItems:25},
+      events:{minItems:1,maxItems:2,uniqueItems:true,default:['message.received','message.sent']},
+      keywords:{minItems:1,maxItems:20,items:{type:'string'}},
+      mentions:{minItems:1,maxItems:20},
+    }},
+    payloadSchema:{properties:{event:{enum:['message.received','message.sent']},direction:{enum:['inbound','outbound']}}},
+  });
+  const keyword = catalog.body.result.events[0].inputSchema.properties.keywords.items;
+  for (const flags of ['', 'u']) {
+    const pattern = new RegExp(keyword.pattern, flags);
+    expect(pattern.test('  ' + '🌱'.repeat(100) + '\n')).toBe(true);
+    expect(pattern.test('🌱'.repeat(101))).toBe(false);
+    expect(pattern.test(' \t')).toBe(false);
+  }
+  expect(keyword.maxLength).toBeUndefined();
+  const { description } = catalog.body.result.events[0];
+  expect(description).toMatch(/starts when .* activated/);
+  expect(description).not.toContain('search_messages');
+  expect(description).toMatch(/new subscriptions require.*connectionId/i);
+  expect(description).toMatch(/implicit connection.*renew.*active.*cancel.*original.*arguments/i);
+  expect(description).toMatch(/omit ttlMs.*seven days/i);
+  expect(description).toMatch(/positive integer.*milliseconds.*up to seven days/i);
+  expect(description).toMatch(/refreshBefore.*ISO 8601/i);
+  expect(description).toMatch(/ttlMs: null.*no expiry.*refreshBefore: null/i);
 });
 
 function subscription(arguments_:Record<string,unknown> = {}, url = callback) {
-  return {name:'message.received',arguments:arguments_,delivery:{mode:'webhook',url,secret},cursor:null};
+  return {name:'message.activity',arguments:{connectionId:account.connections[0],conversationIds:['15550000001'],...arguments_},delivery:{mode:'webhook',url,secret},cursor:null};
 }
+
+// Reproduce a saved subscription from before connectionId was required for new registrations.
+async function seedImplicitActivity(url:string, conversationId:string, activatedAt:number, expiresAt:number) {
+  const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+  const {userId,grantId,clientId,connections} = account;
+  const providerUserId = encodeURIComponent('fixture-a@example.test');
+  const resource = 'https://mcp.invalid/mcp';
+  const principalKey = hash(JSON.stringify({userId,providerUserId,grantId,clientId,resource}));
+  const argumentsJson = JSON.stringify({conversationIds:[conversationId],events:['message.received','message.sent']});
+  const id = 'sub_'+hash(JSON.stringify([principalKey,url,'message.activity',argumentsJson]));
+  const encrypted = await encryptToken(secret,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+  await fixture.db.prepare(`INSERT INTO event_subscriptions (id,user_id,provider_user_id,grant_id,client_id,resource,
+    principal_key,connection_id,event_name,arguments_json,conversation_id,callback_url,state,activated_at,expires_at,encrypted_secret,secret_hash)
+    VALUES (?,?,?,?,?,?,?,?,'message.activity',?,'',?,'active',?,?,?,?)`)
+    .bind(id,userId,providerUserId,grantId,clientId,resource,principalKey,connections[0],argumentsJson,url,activatedAt,expiresAt,encrypted,hash(secret)).run();
+  return id;
+}
+
+async function deliverMessage(connectionId:string, conversationId:string, id:string, at = Date.now()) {
+  const hook = await fixture.webhook(connectionId);
+  const start = requests.length;
+  const response = await fixture.fetch(hook.path,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+      jsonapi:{version:'1.1'},meta:{event:'Message',instanceId:hook.instanceId},
+      data:{type:'message',id,attributes:{at,encodingFormat:'text/plain',body:{text:'Synthetic message'}},
+        relationships:{author:{data:{type:'chat',id:conversationId}}},meta:{chat:conversationId,fromMe:false}},
+    }),
+  });
+  expect(response.status).toBe(202);
+  const jobs = fixture.published.splice(0);
+  if (jobs.length) expect((await fixture.queue(jobs)).outcome).toBe('ok');
+  return requests.slice(start).map(({headers,body}) => ({
+    id:headers['X-MCP-Subscription-Id'],data:JSON.parse(body).data,
+  }));
+}
+
+it('requires a connection owned by the subscriber before verifying a new message.activity callback', async () => {
+  const other = await fixture.issue({email:'activity-foreign@example.test'});
+  const before = requests.length;
+  for (const connectionId of [undefined,other.connections[0]]) {
+    const response = await fixture.rpc(account.accessToken,'events/subscribe',subscription({connectionId},callback+'/explicit-required'));
+    expect(response.body.error).toMatchObject({code:-32602});
+  }
+  expect(requests).toHaveLength(before);
+});
 
 it('verifies a signed callback and persists a finite grant-owned subscription without bearer or plaintext secrets', async () => {
   const before = Date.now();
@@ -60,23 +134,84 @@ it('verifies a signed callback and persists a finite grant-owned subscription wi
   expect(JSON.stringify(row)).not.toContain(account.accessToken);
 });
 
-it('renews one canonical subscription concurrently and keeps its original default connection', async () => {
-  const args = {conversationId:'  conversation-a  '};
+it('renews one canonical subscription concurrently for equivalent arguments', async () => {
+  const args = {
+    conversationIds:['  15550000002:1@s.whatsapp.net  ','15550000000-1@g.us','15550000002'],
+    keywords:['ORÇAMENTO','orçamento','Proposta'],
+    mentions:['15550000005:3@s.whatsapp.net','15550000004@lid'],
+  };
+  const equivalent = {
+    events:['message.sent','message.received'],
+    conversationIds:['15550000000-1@g.us','15550000002'],
+    keywords:['proposta','orçamento'],
+    mentions:['15550000004@lid','15550000005','15550000005@s.whatsapp.net'],
+  };
   const first = await fixture.rpc(account.accessToken,'events/subscribe',subscription(args));
   expect(first.body.result).toBeDefined();
-  await fixture.db.batch([
-    fixture.db.prepare('UPDATE whatsapp_connections SET is_default = 0 WHERE user_id = ?').bind(account.userId),
-    fixture.db.prepare('UPDATE whatsapp_connections SET is_default = 1 WHERE id = ?').bind(account.connections[1]),
-  ]);
-  const refreshed = await Promise.all(Array.from({length:6},()=>fixture.rpc(account.accessToken,'events/subscribe',{...subscription({conversationId:'conversation-a'}),ttlMs:60000})));
+  const refreshed = await Promise.all(Array.from({length:6},()=>fixture.rpc(account.accessToken,'events/subscribe',{...subscription(equivalent),ttlMs:60000})));
   expect(refreshed.map(r=>r.body.result?.id)).toEqual(Array(6).fill(first.body.result.id));
   const rows = await fixture.db.prepare('SELECT connection_id, expires_at FROM event_subscriptions WHERE id = ?').bind(first.body.result.id).all();
   expect(rows.results).toHaveLength(1);
   expect(rows.results[0]).toMatchObject({connection_id:account.connections[0]});
   expect(Number(rows.results[0].expires_at)).toBeLessThanOrEqual(Date.now()+60000);
-  const cancelled = await fixture.rpc(account.accessToken,'events/unsubscribe',{name:'message.received',arguments:{conversationId:'conversation-a'},delivery:{mode:'webhook',url:callback}});
+  const explicit = await fixture.rpc(account.accessToken,'events/subscribe',subscription({...equivalent,connectionId:account.connections[1]}));
+  const sentOnly = await fixture.rpc(account.accessToken,'events/subscribe',subscription({...equivalent,events:['message.sent']}));
+  expect(explicit.body.result.id).not.toBe(first.body.result.id);
+  expect(sentOnly.body.result.id).not.toBe(first.body.result.id);
+  const cancelled = await fixture.rpc(account.accessToken,'events/unsubscribe',{
+    name:'message.activity',arguments:{...equivalent,connectionId:account.connections[0]},delivery:{mode:'webhook',url:callback},
+  });
   expect(cancelled.body.result).toMatchObject({resultType:'complete'});
   expect((await fixture.db.prepare('SELECT state FROM event_subscriptions WHERE id = ?').bind(first.body.result.id).first())?.state).toBe('cancelled');
+});
+
+it('renews and ends an implicit activity subscription on its original connection after changing the default', async () => {
+  const [original,replacement] = account.connections;
+  const conversationId = '15550000003', url = callback+'/implicit-historical';
+  const now = Date.now();
+  const id = await seedImplicitActivity(url,conversationId,now-1000,now+60_000);
+  const input = subscription({connectionId:undefined,conversationIds:[conversationId]},url);
+  const setDefault = (connectionId:string) => fixture.fetch('/api/connections/'+connectionId+'/default',{method:'POST'});
+  expect((await setDefault(replacement)).status).toBe(200);
+  try {
+    const renewed = await fixture.rpc(account.accessToken,'events/subscribe',{...input,ttlMs:120_000});
+    expect(renewed.body.result).toMatchObject({id});
+    expect(Date.parse(renewed.body.result.refreshBefore)).toBeGreaterThan(now+60_000);
+    expect(await deliverMessage(original,conversationId,'original-connection')).toEqual([
+      {id,data:expect.objectContaining({connectionId:original,messageId:'original-connection'})},
+    ]);
+    expect(await deliverMessage(replacement,conversationId,'changed-default')).toEqual([]);
+    const stop = {name:input.name,arguments:input.arguments,delivery:{mode:'webhook',url}};
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await fixture.rpc(account.accessToken,'events/unsubscribe',stop)).body.result).toMatchObject({resultType:'complete'});
+    }
+    expect(await deliverMessage(original,conversationId,'implicit-after-stop')).toEqual([]);
+    expect((await fixture.rpc(account.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32602});
+  } finally {
+    await setDefault(original);
+  }
+});
+
+it('cannot renew an implicit activity subscription that expires during callback verification', async () => {
+  const url = callback+'/implicit-expiration-race', conversationId = '15550000004';
+  const now = Date.now(), expiresAt = now+60_000;
+  await seedImplicitActivity(url,conversationId,now-1000,expiresAt);
+  await fixture.clock(now);
+  const input = subscription({connectionId:undefined,conversationIds:[conversationId]},url);
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const pending = fixture.rpc(account.accessToken,'events/subscribe',input);
+  try {
+    await reached;
+    await fixture.clock(expiresAt);
+    blocked?.();
+    expect((await pending).body.error).toMatchObject({code:-32015,data:{reason:'superseded'}});
+    expect((await fixture.rpc(account.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32602});
+  } finally {
+    blocked?.();
+    blocked = undefined;
+    entered = undefined;
+    await fixture.clock();
+  }
 });
 
 it.each(['invalid','truncated','redirect','malformed'] as const)('does not activate a callback with a %s challenge response', async invalid => {
@@ -86,6 +221,24 @@ it.each(['invalid','truncated','redirect','malformed'] as const)('does not activ
   expect(response.body.error).toMatchObject({code:-32015,data:{reason:'challenge_failed'}});
   const row = await fixture.db.prepare('SELECT state, encrypted_secret FROM event_subscriptions WHERE callback_url = ?').bind(callback+'/'+invalid).first();
   expect(row).toMatchObject({state:'pending',encrypted_secret:null});
+});
+
+it('cleans failed verification metadata even when the requested subscription has no expiry', async () => {
+  const url = callback+'/failed-indefinite';
+  const now = Date.now();
+  mode = 'invalid';
+  try {
+    const input = { ...subscription({},url), ttlMs:null };
+    const response = await fixture.rpc(account.accessToken,'events/subscribe',input);
+    expect(response.body.error).toMatchObject({code:-32015,data:{reason:'challenge_failed'}});
+    const lookup = fixture.db.prepare('SELECT state FROM event_subscriptions WHERE callback_url = ?').bind(url);
+    expect(await lookup.first()).toEqual({state:'pending'});
+
+    expect((await fixture.scheduled(now+8*86_400_000+60_000)).outcome).toBe('ok');
+    expect(await lookup.first()).toBeNull();
+  } finally {
+    mode = 'valid';
+  }
 });
 
 it('does not reactivate a subscription when cancellation wins an outstanding challenge', async () => {
@@ -129,11 +282,59 @@ it('keeps exactly two encrypted keys for a fixed rotation window and never exten
   expect(await fixture.db.prepare('SELECT encrypted_previous_secret, previous_secret_until FROM event_subscriptions WHERE id = ?').bind(first.body.result.id).first()).toMatchObject({encrypted_previous_secret:null,previous_secret_until:null});
 });
 
-it.each([undefined,null,30*86400000,10000])('grants a finite bounded lifetime for ttlMs %s', async ttlMs => {
+it.each([undefined,30*86400000,10000])('grants a finite bounded lifetime for ttlMs %s', async ttlMs => {
   const before = Date.now(), requested = ttlMs === 10000 ? 10000 : 7*86400000;
   const result = await fixture.rpc(account.accessToken,'events/subscribe',{...subscription({},callback+'/ttl-'+String(ttlMs)),...(ttlMs !== undefined ? {ttlMs}: {})});
   expect(Date.parse(result.body.result.refreshBefore)).toBeGreaterThanOrEqual(before+requested);
   expect(Date.parse(result.body.result.refreshBefore)).toBeLessThanOrEqual(Date.now()+requested);
+});
+
+it('delivers after seven days only for subscriptions without expiry and stops them on cancellation or revocation', async () => {
+  const owner = await fixture.issue({scope:'mcp:read offline_access'});
+  const revocable = await fixture.issue({clientId:owner.clientId});
+  const connectionId = owner.connections[0], conversationId = '15550000005';
+  const args = {connectionId,conversationIds:[conversationId]};
+  const renewable = subscription(args,callback+'/lifetime-default');
+  const brief = subscription(args,callback+'/lifetime-brief');
+  const permanent = subscription(args,callback+'/lifetime-permanent');
+  const revocationTarget = subscription(args,callback+'/lifetime-revoked');
+  const now = Date.now(), week = 7*86400000;
+  await fixture.clock(now);
+  try {
+    const subscribe = async (token:string, input:Record<string,unknown>, refreshBefore:string|null) => {
+      const response = await fixture.rpc(token,'events/subscribe',input);
+      expect(response.body.result).toMatchObject({id:expect.stringMatching(/^sub_/),refreshBefore});
+      return String(response.body.result.id);
+    };
+    const finite = await subscribe(owner.accessToken,renewable,new Date(now+week).toISOString());
+    const short = await subscribe(owner.accessToken,{...brief,ttlMs:10_000},new Date(now+10_000).toISOString());
+    const unlimited = await subscribe(owner.accessToken,{...permanent,ttlMs:null},null);
+    const revoked = await subscribe(revocable.accessToken,{...revocationTarget,ttlMs:null},null);
+    const receive = async (id:string, at:number) => (await deliverMessage(connectionId,conversationId,id,at)).map(event=>event.id).sort();
+
+    await fixture.clock(now+1000);
+    expect(await receive('all-vigencies',now+1000)).toEqual([finite,short,unlimited,revoked].sort());
+    await fixture.clock(now+10_000);
+    expect(await receive('short-expired',now+10_000)).toEqual([finite,unlimited,revoked].sort());
+    const late = now+week+1;
+    await fixture.clock(late);
+    expect(await receive('only-unlimited',late)).toEqual([unlimited,revoked].sort());
+
+    const refresh = await fixture.fetch('/oauth/token',{method:'POST',body:new URLSearchParams({
+      grant_type:'refresh_token',refresh_token:owner.refreshToken,client_id:owner.clientId,resource:'https://mcp.invalid/mcp',
+    })});
+    expect(refresh.status).toBe(200);
+    const {access_token} = await refresh.json() as {access_token:string};
+    const stopped = await fixture.rpc(access_token,'events/unsubscribe',{
+      name:permanent.name,arguments:permanent.arguments,delivery:{mode:'webhook',url:permanent.delivery.url},
+    });
+    expect(stopped.body.result).toMatchObject({resultType:'complete'});
+    expect(await receive('unlimited-cancelled',late)).toEqual([revoked]);
+    expect((await fixture.fetch('/connections/authorizations/'+revocable.grantId+'/revoke',{method:'POST'})).status).toBe(200);
+    expect(await receive('unlimited-revoked',late)).toEqual([]);
+  } finally {
+    await fixture.clock();
+  }
 });
 
 it('bounds callback verification cache by principal and URL without sliding its lifetime', async () => {
@@ -141,7 +342,7 @@ it('bounds callback verification cache by principal and URL without sliding its 
   await fixture.rpc(account.accessToken,'events/subscribe',input);
   const verified = await fixture.db.prepare('SELECT verified_until FROM event_subscriptions WHERE callback_url = ?').bind(url).first();
   const before = requests.length;
-  await fixture.rpc(account.accessToken,'events/subscribe',subscription({conversationId:'cache-conversation'},url));
+  await fixture.rpc(account.accessToken,'events/subscribe',subscription({conversationIds:['15550000012']},url));
   expect(requests).toHaveLength(before);
   const times = await fixture.db.prepare('SELECT verified_until FROM event_subscriptions WHERE callback_url = ?').bind(url).all();
   expect(times.results.map(r=>r.verified_until)).toEqual([verified?.verified_until,verified?.verified_until]);
@@ -197,13 +398,31 @@ it('requires read scope and rejects invalid event filters, callbacks, secrets an
   const readless = await fixture.issue({scope:'mcp:write'});
   expect((await fixture.rpc(readless.accessToken,'events/list')).body.error).toMatchObject({code:-32003});
   const input = subscription();
+  expect((await fixture.rpc(readless.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32003});
+  const conversations = Array.from({length:25}, (_, i) => String(15550000100+i));
+  const choices = Array.from({length:20}, (_, i) => String(15550000200+i));
+  const excessive = (items: string[]) => [...items, '15550000300'];
   const invalid = [
-    {...input,name:'message.sent'}, {...input,arguments:{connectionId:'unknown'}}, {...input,arguments:{conversationId:'  '}},
-    {...input,arguments:{other:'field'}}, {...input,delivery:{...input.delivery,url:'http://receiver.example.test'}},
+    {...input,name:'message.sent'}, {...input,arguments:{}},
+    subscription({connectionId:'unknown'}), subscription({conversationIds:[]}), subscription({conversationIds:['chat']}),
+    subscription({conversationIds:excessive(conversations)}), subscription({conversationId:'15550000001'}),
+    subscription({events:[]}), subscription({events:['message.received','message.received']}), subscription({events:['message.read']}),
+    subscription({keywords:[]}), subscription({keywords:['   ']}), subscription({keywords:excessive(choices)}),
+    subscription({keywords:['🌎'.repeat(101)]}),
+    subscription({mentions:[]}), subscription({mentions:excessive(choices)}), subscription({mentions:['15550000000-1@g.us']}),
+    subscription({other:'field'}), {...input,delivery:{...input.delivery,url:'http://receiver.example.test'}},
     {...input,delivery:{...input.delivery,url:'https://user:password@receiver.example.test'}},
     {...input,delivery:{...input.delivery,secret:'whsec_YWJj'}}, {...input,cursor:'replay'}, {...input,ttlMs:0},
   ];
+  const before = requests.length;
   for (const params of invalid) expect((await fixture.rpc(account.accessToken,'events/subscribe',params)).body.error).toMatchObject({code:-32602});
+  expect(requests).toHaveLength(before);
+  const maximum = subscription({
+    conversationIds:conversations,events:['message.sent'],
+    keywords:['🌎'.repeat(100),...choices.slice(1)],mentions:choices,
+  },callback+'/accepted-limits');
+  expect((await fixture.rpc(account.accessToken,'events/subscribe',maximum)).body.result).toMatchObject({id:expect.stringMatching(/^sub_/)});
+  expect(requests).toHaveLength(before+1);
 });
 
 it('fails closed with a sanitized error when public Provider grant enumeration is unavailable', async () => {
@@ -263,13 +482,13 @@ it('finds the authorization beyond the first public Provider grant page', async 
   expect(first.items).toHaveLength(100);
   const second = await (await fixture.fetch('/fixture/grants?'+new URLSearchParams({user:encodeURIComponent(email),cursor:first.cursor}))).json() as {items:{id:string}[]};
   const last = grants.find(g=>g.grantId === second.items[0].id)!;
-  expect((await fixture.rpc(last.accessToken,'events/subscribe',subscription({},callback+'/pagination'))).body.result).toMatchObject({id:expect.stringMatching(/^sub_/)});
+  expect((await fixture.rpc(last.accessToken,'events/subscribe',subscription({connectionId:last.connections[0]},callback+'/pagination'))).body.result).toMatchObject({id:expect.stringMatching(/^sub_/)});
 },20000);
 
 it('converges concurrent first registrations with equivalent original arguments to a single D1 subscription', async () => {
   const url = callback+'/concurrent-create';
-  const args = {connectionId:account.connections[0],conversationId:'canonical'};
-  const reversed = {conversationId:'canonical',connectionId:account.connections[0]};
+  const args = {connectionId:account.connections[0],conversationIds:['15550000002','15550000001']};
+  const reversed = {conversationIds:['15550000001@s.whatsapp.net','15550000002'],connectionId:account.connections[0]};
   const results = await Promise.all([args,reversed,args,reversed].map(arguments_=>fixture.rpc(account.accessToken,'events/subscribe',subscription(arguments_,url))));
   expect(results.every(r=>r.body.result?.id === results[0].body.result?.id && !!r.body.result)).toBe(true);
   expect((await fixture.db.prepare('SELECT COUNT(*) AS count FROM event_subscriptions WHERE callback_url = ?').bind(url).first())?.count).toBe(1);
@@ -297,6 +516,133 @@ it('cleans expired secrets immediately and metadata only after their bounded ret
   expect(control).not.toBeNull();
   expect((await fixture.scheduled(Number(control?.expires_at))).outcome).toBe('ok');
   expect(await fixture.db.prepare('SELECT grant_id FROM event_grant_revocations WHERE grant_id = ?').bind(control?.grant_id).first()).toBeNull();
+});
+
+it('renews and stops migrated legacy subscriptions without creating or reactivating them', async () => {
+  const received: { name: string; data: { messageId: string } }[] = [];
+  const legacy = await eventRuntime(async request => {
+    const {body} = await request.json() as {body:string};
+    const event = JSON.parse(body);
+    if (event.type !== 'verification') received.push(event);
+    return Response.json({status:200,body:JSON.stringify({challenge:event.challenge})});
+  },'0018_managed_webhook_filters.sql');
+  try {
+    const owner = await legacy.issue();
+    const otherGrant = await legacy.issue({clientId:owner.clientId});
+    const otherUser = await legacy.issue({email:'legacy-other@example.test'});
+    const connectionId = owner.connections[0];
+    const now = Date.now(), expiresAt = now + 60_000;
+    const wholeUrl = callback+'/legacy-whole', scopedUrl = callback+'/legacy-scoped';
+    const wholeId = await seedLegacyMcpEventSubscription(legacy,owner,{url:wholeUrl,secret,expiresAt});
+    const scopedId = await seedLegacyMcpEventSubscription(legacy,owner,{connectionId,conversationId:'legacy-chat',url:scopedUrl,secret,expiresAt});
+    const expiringUrl = callback+'/legacy-expired';
+    await seedLegacyMcpEventSubscription(legacy,owner,{url:expiringUrl,secret,expiresAt:now});
+    const hook = await legacy.webhook(connectionId);
+    const observe = async (id: string, at: number) => legacy.fetch(hook.path,{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+        jsonapi:{version:'1.1'},meta:{event:'Message',instanceId:hook.instanceId},
+        data:{type:'message',id,attributes:{at,encodingFormat:'text/plain',body:{text:'Synthetic message'}},
+          relationships:{author:{data:{type:'chat',id:'15550000001'}}},meta:{chat:'15550000001',fromMe:false}},
+      }),
+    });
+    expect((await observe('queued-before-migration',now)).status).toBe(202);
+    const jobs = legacy.published.splice(0);
+    expect(jobs).toEqual([expect.any(String)]);
+    await legacy.migrate('0018_managed_webhook_filters.sql','0019_message_activity.sql');
+
+    const input = (url: string, arguments_: Record<string, unknown> = {}) => ({
+      name:'message.received',arguments:arguments_,delivery:{mode:'webhook',url,secret},ttlMs:120_000,
+    });
+    const whole = input(wholeUrl);
+    const scoped = input(scopedUrl,{connectionId,conversationId:' legacy-chat '});
+    const stop = (token: string, params: ReturnType<typeof input>) => legacy.rpc(token,'events/unsubscribe',{
+      name:params.name,arguments:params.arguments,delivery:{mode:'webhook',url:params.delivery.url},
+    });
+    for (const grant of [otherGrant,otherUser]) {
+      expect((await legacy.rpc(grant.accessToken,'events/subscribe',whole)).body.error).toMatchObject({code:-32602});
+      expect((await stop(grant.accessToken,whole)).body.result).toMatchObject({resultType:'complete'});
+    }
+
+    for (const [params,id] of [[whole,wholeId],[scoped,scopedId]] as const) {
+      const renewal = await legacy.rpc(owner.accessToken,'events/subscribe',params);
+      expect(renewal.body.result).toMatchObject({id});
+      expect(Date.parse(renewal.body.result.refreshBefore)).toBeGreaterThan(expiresAt);
+    }
+    const before = Date.now();
+    const requestedUnlimited = await legacy.rpc(owner.accessToken,'events/subscribe',{...whole,ttlMs:null});
+    expect(requestedUnlimited.body.result).toMatchObject({id:wholeId});
+    expect(Date.parse(requestedUnlimited.body.result.refreshBefore)).toBeGreaterThanOrEqual(before+7*86400000);
+    expect(Date.parse(requestedUnlimited.body.result.refreshBefore)).toBeLessThanOrEqual(Date.now()+7*86400000);
+    await legacy.queue(jobs);
+    const timestamp = new Date(now).toISOString();
+    expect(received).toEqual([{
+      eventId:expect.stringMatching(/^evt_/),name:'message.received',timestamp,cursor:null,
+      data:{connectionId,conversationId:'15550000001',messageId:'queued-before-migration',author:'15550000001',
+        timestamp,type:'text/plain',preview:'Synthetic message',previewTruncated:false},
+    }]);
+    for (const params of [whole,scoped]) {
+      expect((await stop(owner.accessToken,params)).body.result).toMatchObject({resultType:'complete'});
+      expect((await stop(owner.accessToken,params)).body.result).toMatchObject({resultType:'complete'});
+    }
+    for (const params of [whole,scoped,input(expiringUrl),input(callback+'/legacy-new')]) {
+      expect((await legacy.rpc(owner.accessToken,'events/subscribe',params)).body.error).toMatchObject({code:-32602});
+    }
+    expect((await observe('after-cancellation',Date.now())).status).toBe(202);
+    expect(legacy.published).toEqual([]);
+  } finally {
+    await legacy.runtime.dispose();
+  }
+});
+
+it('cannot renew a migrated legacy subscription that expires during callback verification', async () => {
+  let startVerification!: () => void, finishVerification: (() => void) | undefined;
+  const started = new Promise<void>(resolve => { startVerification = resolve; });
+  const legacy = await eventRuntime(async request => {
+    const {body} = await request.json() as {body:string};
+    await new Promise<void>(resolve => {
+      finishVerification = resolve;
+      startVerification();
+    });
+    return Response.json({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})});
+  },'0018_managed_webhook_filters.sql');
+  try {
+    const owner = await legacy.issue();
+    const now = Date.now(), expiresAt = now + 60_000;
+    const url = callback+'/legacy-expiration-race';
+    await seedLegacyMcpEventSubscription(legacy,owner,{url,secret,expiresAt,activatedAt:now-600_000});
+    await legacy.migrate('0018_managed_webhook_filters.sql','0019_message_activity.sql');
+    await legacy.clock(now);
+    const input = {name:'message.received',delivery:{mode:'webhook',url,secret}};
+    const pending = legacy.rpc(owner.accessToken,'events/subscribe',input);
+    await started;
+    await legacy.clock(expiresAt);
+    finishVerification?.();
+    expect((await pending).body.error).toMatchObject({code:-32015,data:{reason:'superseded'}});
+    expect((await legacy.rpc(owner.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32602});
+  } finally {
+    finishVerification?.();
+    await legacy.runtime.dispose();
+  }
+});
+
+it('rejects a legacy renewal when D1 has passed expiry and the Worker clock has not', async () => {
+  const legacy = await eventRuntime(async request => {
+    const {body} = await request.json() as {body:string};
+    return Response.json({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})});
+  },'0018_managed_webhook_filters.sql');
+  try {
+    const owner = await legacy.issue();
+    const now = Date.now();
+    const url = callback+'/legacy-expired-at-write';
+    await seedLegacyMcpEventSubscription(legacy,owner,{url,secret,expiresAt:now-1000,activatedAt:now-5000});
+    await legacy.migrate('0018_managed_webhook_filters.sql','0019_message_activity.sql');
+    await legacy.clock(now-2000);
+    const input = {name:'message.received',delivery:{mode:'webhook',url,secret}};
+    expect((await legacy.rpc(owner.accessToken,'events/subscribe',input)).body.error)
+      .toMatchObject({code:-32015,data:{reason:'superseded'}});
+  } finally {
+    await legacy.runtime.dispose();
+  }
 });
 
 it('redacts actual D1 failures at the authenticated events boundary', async () => {

@@ -123,9 +123,19 @@ Um teste autorizado com GIF confirmou conversão real no container de produção
 
 ## Deploy automático
 
+O Workers Builds publica o Worker a cada push em `main`. Depois do build, o comando de produção aplica as migrations pendentes ao D1 e só inicia o deploy quando o Wrangler termina com sucesso.
+
+```sh
+npx --no-install wrangler d1 migrations apply DB --remote && npx --no-install wrangler deploy --keep-vars
+```
+
+As migrations de uma release precisam ser compatíveis com o Worker que serve tráfego durante o build. Se o deploy falhar depois da migration, o schema atualizado continuará em produção. O Wrangler consulta `d1_migrations` na próxima execução para identificar o que ainda falta aplicar.
+
+### Histórico de publicação
+
 Na janela autorizada de #61 em 13/11/2026, Workers Builds foi pausado e a conferência final das 23:36 UTC mostrou **`Disable builds=true`**, branch `main`, root `/`. As leituras paginadas antes das publicações conferiram 80 builds, todos parados, sem execução pendente. Comandos e filtros anteriores foram preservados; consulte o [registro operacional de #61](qa/access-return-2026-11-13.md).
 
-Como o `main` de produção ainda precisa de reconciliação com a fundação e as funcionalidades publicadas, **manter Builds pausado** até existir um `main` seguro e sua publicação automática ser validada. Reativar é uma decisão explícita separada. Não houve merge/push em `main` nesta janela. As observações abaixo são históricas e não indicam que a automação está atualmente ativa.
+Naquela janela, o Builds permaneceu pausado enquanto o `main` era reconciliado com as funcionalidades publicadas.
 
 A configuração observada anteriormente conectava o Worker ao repositório GitHub `luccamordente/mcp-evolution-cloudflare` pelo Workers Builds. Naquela configuração, pushes em `main` executavam `npm ci` e `npx wrangler deploy`, com `auto_build_enabled` ativo e sem previews.
 
@@ -145,7 +155,7 @@ Foram configurados `TOKEN_ENCRYPTION_KEY`, `CONSENT_SECRET`, `ACCESS_JWKS_URL`, 
 
 Revalide os segredos e bindings no ambiente antes de publicar. A transição de mensagens exige a ordem abaixo; aplicar todas as migrations enquanto o Worker antigo ainda grava nas tabelas legadas quebra o ingresso e os envios antigos. Publicação, segredos e migrations remotas precisam de autorização específica.
 
-Cadastre cada instância em `/connections` ou `POST /api/connections` com nome amigável, ID da instância, número opcional e token específico. A resposta de criação entrega uma única URL de webhook; não reutilize nem registre o segredo. Para MCP Events, habilite o evento live `Message` no formato JSON:API aceito pelo contrato da instância. Histórico, envios próprios e eventos de protocolo não geram notificações; o endpoint não é um arquivo geral.
+Cadastre cada instância em `/connections` ou `POST /api/connections` com nome amigável, ID da instância, número opcional e token específico. A resposta de criação entrega uma única URL de webhook. Para acompanhar mensagens recebidas e envios próprios, habilite os eventos live `Message` e `SendMessage` no formato JSON:API aceito pela instância. Histórico e eventos de protocolo ficam fora da seleção.
 
 ## Verificação
 
@@ -423,3 +433,24 @@ O campo operacional `retry_safe` começa desativado. Habilite-o para um destino 
 Aplique `0018_managed_webhook_filters.sql` no D1 antes de publicar. A migration converte o filtro armazenado das assinaturas criadas pela ferramenta para `conversationIds`. Ela preserva IDs, autorizações, chaves, estado e prazos. Os registros de MCP Events nativo preservam o formato de entrada da própria API.
 
 Após a troca de versão, confira se todas as assinaturas com destino gerenciado têm `conversationIds` no filtro salvo. Se a versão anterior criou ou renovou registros durante o corte, reaplique o SQL idempotente da migration. Atualize o catálogo do cliente e confira um caso aceito e um caso filtrado no receptor controlado. Antes de voltar a uma versão que lê somente a conversa singular, encerre as assinaturas que usam mais de uma conversa ou filtros de conteúdo. Consulte os [testes de aceitação](plans/MANAGED-WEBHOOK-FILTERS.md#acceptance-tests).
+
+## Migration de `message.activity`
+
+1. Em D1 local, exercite a atualização a partir de `0018_managed_webhook_filters.sql` com assinaturas nativas legadas, destinos gerenciados e entregas já selecionadas. Confira a preservação de IDs, autorizações, vigências, referências e entregas. Rode `npm run check` e o dry-run do Worker.
+2. Antes do merge, confira as migrations pendentes e registre o ponto de restauração do D1. O Workers Builds aplica `0019_message_activity.sql` antes de publicar o Worker que anuncia o novo evento. A migration amplia o conjunto de nomes aceitos no armazenamento e mantém o formato dos registros legados.
+3. Em cliente MCP Events autenticado, confirme que o catálogo anuncia somente `message.activity`. Selecione mais de uma conversa e filtre uma mensagem sintética por direção e conteúdo. Confirme a entrega assinada com `name: "message.activity"` e compare o tipo, a direção e o ID no receptor controlado. O aplicativo deve fornecer seu callback sem solicitar URL de rotina ao usuário. Confira renovação, cancelamento e as operações compatíveis para uma assinatura nativa legada vigente.
+4. Em caso de rollback, mantenha a migration aplicada. A revisão anterior do Worker ignora as assinaturas de `message.activity` no ingresso porque `conversation_id` fica vazio. Notificações desse evento já selecionadas seguem a política normal de entrega.
+
+### Corte do contrato de webhook e alinhamento nativo da #85
+
+1. Antes da publicação, ajuste rotinas que decidem por `name` para aceitar `message.activity` e escolher a direção por `type` ou `data.direction`. Durante a transição, aceite também os nomes anteriores em reentregas, que preservam os bytes já preparados.
+2. Preserve as assinaturas e credenciais existentes. Após o corte, novas notificações usam o novo nome. Em receptor controlado, confira ambas as direções em uma assinatura preexistente e depois renove com o mesmo filtro. A omissão de `filter.events` e a seleção das duas direções reencontram o mesmo ID.
+3. Atualize a descoberta do aplicativo. Confira `connectionId` no novo cadastro nativo, a renovação de uma assinatura implícita vigente com os argumentos originais e a vigência sem expiração com `refreshBefore: null`. Compare texto e metadados com o webhook e confira que corpos serializados acima de 256 KiB registram falha sem chamar o destino. Encerre a assinatura de teste.
+
+A #85 reutiliza o schema da migration `0019_message_activity.sql`. Execute migrations remotas e publicação somente na etapa de release autorizada.
+
+Destinos do canário que ainda usam o modo anterior ao webhook gerenciado mantêm a prévia e a autenticação bearer. Novas notificações trazem `name: "message.activity"`, `type` e `data.direction`. Assinaturas que omitem `events` ou listam as duas direções continuam recebendo somente entradas até a conversão. Confira a seleção efetiva na resposta da ferramenta e valide a mesma assinatura após convertê-la.
+
+Ao restaurar uma versão anterior à #85, verifique a cobertura das assinaturas com uma única direção. O leitor anterior ignora os registros com `filter.events`. Essas assinaturas voltam a selecionar mensagens quando o Worker compatível retorna ao tráfego. Registros que acompanham ambas as direções mantêm o filtro compatível com a revisão anterior.
+
+Use a revisão compatível para renovar webhooks com palavras-chave cuja normalização de caixa ultrapassa 100 pontos de código. Revisões anteriores calculam outro ID para novos registros desse caso e uma renovação pode criar uma segunda assinatura.

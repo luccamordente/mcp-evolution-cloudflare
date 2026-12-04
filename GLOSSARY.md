@@ -31,7 +31,7 @@ _Avoid_: prévia, arquivo de mídia como sinônimo de mensagem completa
 ## Monitoramento de mensagens
 
 **Assinatura de mensagens**:
-Monitoramento solicitado por um cliente em nome de um usuário para mensagens novas recebidas em uma conexão e, opcionalmente, em uma conversa.
+Monitoramento solicitado por um cliente em nome de um usuário para acompanhar mensagens novas em uma conexão. A assinatura determina quais mensagens recebidas ou enviadas geram uma **notificação de mensagem**.
 _Avoid_: conexão, autorização OAuth como sinônimo de assinatura
 
 **Encerramento de assinatura**:
@@ -42,7 +42,7 @@ _Avoid_: expiração, revogação da autorização do aplicativo
 Condição definida pelo usuário que determina o propósito e, quando aplicável, o término do monitoramento de mensagens.
 
 **Notificação de mensagem**:
-Aviso destinado a um cliente sobre uma mensagem nova recebida que corresponde à sua assinatura de mensagens.
+Aviso destinado a um cliente sobre uma mensagem nova que atende aos critérios da sua **assinatura de mensagens**.
 _Avoid_: webhook bruto, histórico de mensagens
 
 **Prévia de mensagem**:

@@ -8,15 +8,25 @@ Decisão discutida em 07/11/2026 e reconciliada com a implementação em 08/11/2
 
 Os contratos atuais estão em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assinaturas-mcp-events), [TOOLS.md](../TOOLS.md#assinaturas-mcp-events) e [DEPLOY.md](../DEPLOY.md#filas-e-retenção-de-mcp-events). Os registros de publicação nesses documentos são evidências datadas, não garantias permanentes do ambiente remoto.
 
-## Evolução planejada do escopo
+## Evolução do escopo
 
-O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Uma entrega futura de MCP Events nativo oferecerá `message.activity`, uma assinatura que inclui mensagens recebidas e enviadas por padrão. O argumento opcional `events` permite selecionar os tipos de mensagem. As assinaturas existentes de `message.received` continuam recebendo somente mensagens de entrada. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
+O webhook gerenciado é a referência de API para assinaturas de mensagens. Os dois caminhos usam `message.activity` nas novas notificações. O webhook informa o tipo concreto em `type` e o nativo em `data.event`. O filtro opcional `events` permite escolher uma direção. Omitir a seleção inclui entrada e saída. As assinaturas nativas legadas de `message.received` continuam acompanhando somente mensagens de entrada. [Spec #85](https://github.com/luccamordente/mcp-evolution-cloudflare/issues/85)
+
+Cada nova assinatura de `message.activity` exige uma conexão própria explícita e de 1 a 25 conversas. Assinaturas nativas implícitas já vigentes mantêm a conexão originalmente resolvida e aceitam renovação e encerramento com a identidade original. O aplicativo fornece o callback HTTPS e o segredo no protocolo para permitir o acompanhamento diretamente no aplicativo.
+
+Uma assinatura nativa e uma gerenciada com conexão e filtros equivalentes selecionam os mesmos IDs de mensagem. Os dois catálogos anunciam as mesmas regras de validação de filtros. As notificações de `message.activity` incluem texto ou legenda integral e metadados disponíveis. Corpos serializados acima de 256 KiB geram um resultado operacional de falha e são descartados por inteiro. O canário bearer conserva a prévia e o padrão de entrada até a conversão, conforme o [procedimento de corte](../DEPLOY.md#corte-do-contrato-de-webhook-e-alinhamento-nativo-da-85).
+
+As duas APIs concedem sete dias por padrão, respeitam pedidos de prazos menores e concedem vigência sem expiração com `ttlMs: null`. A #85 substitui as decisões da #84 de permitir conexão implícita em novos cadastros nativos, enviar prévia em `message.activity` e conceder prazo finito quando o aplicativo pede vigência sem expiração.
+
+O catálogo nativo anuncia somente `message.activity`. O WaPilot aceita a renovação e o encerramento das assinaturas nativas vigentes de `message.received`, inclusive as que abrangem uma conexão inteira. Para criar uma assinatura apenas de entrada, o cliente usa `message.activity` com `events: ["message.received"]` e escolhe as conversas.
+
+Ao substituir uma assinatura por `message.activity`, a nova assinatura acompanha mensagens desde a ativação, como no webhook de fallback. O intervalo entre encerramento e ativação fica fora da cobertura.
 
 ## Decisões confirmadas
 
 O WaPilot não mantém um histórico próprio de conversas. Assinaturas são persistidas durante sua vigência e a retenção temporária de conteúdo se limita ao necessário para entregar notificações correspondentes a assinaturas ativas e autorizadas; recebimentos sem assinatura interessada não justificam armazenar seu conteúdo.
 
-O evento inicial é `message.received`, somente para mensagens novas recebidas, com filtros por conexão e, opcionalmente, conversa. Mensagens enviadas, sincronização de histórico e confirmações de leitura ficam fora desse evento. O contrato atual de filtros individuais, aliases e grupos está em [TOOLS.md](../TOOLS.md#assinaturas-mcp-events).
+O primeiro evento nativo, `message.received`, acompanha somente mensagens novas recebidas, com filtros por conexão e, opcionalmente, conversa. [Contrato atual de assinaturas MCP Events](../TOOLS.md#assinaturas-mcp-events)
 
 O código não lê nem grava o cache local de conteúdo enviado ou o arquivo geral de webhooks. Listagem, leitura integral e encaminhamento dependem da retenção do provedor, aceitando que mensagens ausentes nele fiquem indisponíveis; o envio continua devolvendo o identificador da mensagem. Essa escolha reduz a retenção local de conteúdo e elimina a manutenção de um segundo histórico.
 
@@ -28,7 +38,7 @@ A entrega é ao vivo e considera apenas mensagens novas durante a vigência da a
 
 A decisão de transição inclui excluir os registros legados de `webhook_events` e `outbound_messages`, sem importar conteúdo para o novo modelo, preservando conexões, autorizações e auditoria operacional. A migration `0009_drop_legacy_message_storage.sql` está preparada e testada localmente; o [registro de publicação de 08/11/2026](../DEPLOY.md#publicação-controlada-de-mcp-events-em-8-de-novembro-de-2026-utc) informa que ela não foi autorizada nem aplicada remotamente. Publicar o código compatível e excluir os dados legados são etapas distintas; o [procedimento de transição](../DEPLOY.md#procedimento-da-transição-de-mensagens) rege uma eventual aplicação autorizada.
 
-Assinaturas dos métodos MCP Events têm prazo padrão e máximo de sete dias por vigência, respeitando pedidos menores. A renovação pelo cliente pode prolongar o acompanhamento. Pedidos sem expiração nesses métodos recebem prazo finito. A ferramenta de fallback `manage_webhook_subscription` oferece a opção de vigência sem expiração descrita em [TOOLS.md](../TOOLS.md#assinaturas-por-webhook-para-clientes-sem-mcp-events).
+Assinaturas nativas legadas de `message.received` continuam com vigência finita. Assinaturas finitas vigentes conservam o prazo registrado até uma nova solicitação de vigência. Assinaturas sem expiração continuam sujeitas ao cancelamento pelo titular e à revalidação do acesso antes de cada envio. [Contrato de vigência](../TOOLS.md#assinaturas-mcp-events)
 
 As instruções orientam o agente a encerrar o acompanhamento por pedido do usuário ou quando o objetivo de acompanhamento estiver cumprido. Uma mensagem recebida de terceiros não é, por si só, autorização para cancelar; o encerramento efetivo ocorre pelo cliente via `events/unsubscribe`.
 

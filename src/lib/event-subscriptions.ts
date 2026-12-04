@@ -1,12 +1,17 @@
 import type { GrantSummary, OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { authorizationClientName } from './authorizations';
-import { readManagedWebhookFilter } from './managed-webhook-filter';
+import { readActivityFilter, readManagedWebhookFilter, webhookSubscriptionFingerprints } from './managed-webhook-filter';
 import type { EventPrincipal } from './mcp-events';
 
 const retention = 86_400_000;
 const pageSize = 20;
+const maximumSubscriptionLifetime = 7 * 86_400_000;
 // Keep the indexed expiry column and its ordering for subscriptions without a deadline.
 export const NO_SUBSCRIPTION_EXPIRY = Number.MAX_SAFE_INTEGER;
+
+export function subscriptionExpiresAt(now: number, ttlMs: number | null | undefined): number {
+  return ttlMs === null ? NO_SUBSCRIPTION_EXPIRY : now + Math.min(ttlMs ?? maximumSubscriptionLifetime, maximumSubscriptionLifetime);
+}
 
 export function subscriptionExpiryDate(expiresAt: number): string | null {
   return expiresAt === NO_SUBSCRIPTION_EXPIRY ? null : new Date(expiresAt).toISOString();
@@ -16,11 +21,12 @@ type Cursor = { time: number; id: string };
 type Scope = { userId: string; connectionId: string };
 type SubscriptionDelivery =
   | { deliveryKind: 'signed'; callbackUrl: string; conversationId: string | null }
+  | { deliveryKind: 'signed'; callbackUrl: string; conversationIds: string[] }
   | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null; conversationIds: string[] };
 type SubscriptionRecord = EventPrincipal & {
   id: string;
   connectionId: string;
-  eventName: 'message.received';
+  eventName: 'message.received' | 'message.activity';
   conversationId: string | null;
   argumentsJson: string;
   callbackUrl: string;
@@ -89,12 +95,21 @@ export function cancelEventSubscriptionStatements(db: D1Database, userId: string
 
 export async function stopEventSubscription(db: D1Database, scope: Scope, id: string, now = Date.now()) {
   const { userId, connectionId } = scope;
+  const webhook = await db.prepare(`SELECT s.principal_key, s.arguments_json, d.url
+    FROM event_subscriptions s JOIN webhook_destinations d ON d.id = s.destination_id
+    WHERE s.id = ? AND s.user_id = ? AND s.connection_id = ? AND d.id GLOB 'mcp_*'`)
+    .bind(id, userId, connectionId).first<{ principal_key: string; arguments_json: string; url: string }>();
+  const filter = webhook && readManagedWebhookFilter(webhook.arguments_json);
+  const fingerprints = webhook && filter
+    ? await webhookSubscriptionFingerprints(webhook.principal_key, webhook.url, filter) : undefined;
+  const stopIds = fingerprints?.filterStopId ? [id, fingerprints.filterStopId] : [id];
   const [insert, , , stopped] = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO event_subscription_stops (subscription_id, user_id)
-      SELECT s.id, s.user_id FROM event_subscriptions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
+      SELECT stop_ids.value, s.user_id FROM event_subscriptions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
       JOIN whatsapp_connections c ON c.id = s.connection_id AND c.user_id = s.user_id
+      CROSS JOIN json_each(?) stop_ids
       WHERE s.id = ? AND s.user_id = ? AND s.connection_id = ? AND s.state IN ('active','cancelled')
-      AND s.activated_at IS NOT NULL AND s.expires_at > ?`).bind(id, userId, connectionId, now - retention),
+      AND s.activated_at IS NOT NULL AND s.expires_at > ?`).bind(JSON.stringify(stopIds), id, userId, connectionId, now - retention),
     ...cancelEventSubscriptionStatements(db, userId, id, now, connectionId),
     db.prepare(`SELECT 1 FROM event_subscription_stops t JOIN event_subscriptions s ON s.id = t.subscription_id AND s.user_id = t.user_id
       JOIN users u ON u.id = s.user_id AND u.status = 'active'
@@ -153,7 +168,13 @@ export async function describeEventSubscriptions(rows: SubscriptionRecord[], oau
           ? { label: row.destinationLabel, hostname: row.destinationHostname } : null,
         conversationIds: readManagedWebhookFilter(row.argumentsJson)?.conversationIds ?? [],
       }
-      : { deliveryKind: 'signed', callbackUrl: row.callbackUrl, conversationId: row.conversationId };
+      : {
+        deliveryKind: 'signed',
+        callbackUrl: row.callbackUrl,
+        ...(row.eventName === 'message.activity'
+          ? { conversationIds: readActivityFilter(row.argumentsJson, row.connectionId)?.conversationIds ?? [] }
+          : { conversationId: row.conversationId }),
+      };
     return {
       id: row.id, appName: clients.get(row.clientId) ?? 'Aplicativo não identificado', authorizationId: row.grantId,
       ...delivery,

@@ -12,6 +12,16 @@ Os contratos atuais estão em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assi
 
 O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Uma entrega futura de MCP Events nativo oferecerá `message.activity`, uma assinatura que inclui mensagens recebidas e enviadas por padrão. O argumento opcional `events` permite selecionar os tipos de mensagem. As assinaturas existentes de `message.received` continuam recebendo somente mensagens de entrada. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
 
+Em 04/12/2026, definimos que cada assinatura de `message.activity` abrangerá de 1 a 25 conversas explícitas de uma conexão. O usuário poderá omitir a conexão para usar a padrão. Exigir as conversas evita que a omissão desse argumento estenda o acompanhamento à conta inteira. O aplicativo fornecerá o callback HTTPS e o segredo no protocolo. O usuário poderá configurar o acompanhamento sem criar uma rotina ou informar sua URL.
+
+O WaPilot aplicará os mesmos critérios do fallback às mensagens recebidas e enviadas. A conversa deve estar na lista e a mensagem deve corresponder a pelo menos um item de cada lista opcional informada. A busca por palavras-chave usa o texto ou a legenda integral. O filtro de menções usa as menções estruturadas da própria mensagem. A notificação nativa levará uma prévia de até 2.000 pontos de código Unicode, inclusive quando o trecho que motivou a seleção ficar fora da prévia. O aplicativo poderá consultar `get_message` enquanto a mensagem estiver disponível no provedor.
+
+O acompanhamento contínuo usará vigências de até sete dias. O aplicativo renovará a assinatura antes de `refreshBefore` enquanto o objetivo de acompanhamento estiver em vigor. Se a renovação cessar, a assinatura expirará.
+
+A partir da introdução de `message.activity`, o catálogo nativo anunciará somente esse evento. O WaPilot aceitará a renovação e o encerramento das assinaturas nativas vigentes de `message.received`, inclusive as que abrangem uma conexão inteira. Para criar uma assinatura apenas de entrada, o cliente usará `message.activity` com `events: ["message.received"]` e escolherá as conversas.
+
+Ao substituir uma assinatura por `message.activity`, a nova assinatura começará a acompanhar mensagens na ativação, como no webhook de fallback. O intervalo entre encerramento e ativação ficará fora da cobertura. A recriação não acionará uma consulta automática ao histórico nem a reentrega de mensagens desse intervalo.
+
 ## Decisões confirmadas
 
 O WaPilot não mantém um histórico próprio de conversas. Assinaturas são persistidas durante sua vigência e a retenção temporária de conteúdo se limita ao necessário para entregar notificações correspondentes a assinaturas ativas e autorizadas; recebimentos sem assinatura interessada não justificam armazenar seu conteúdo.

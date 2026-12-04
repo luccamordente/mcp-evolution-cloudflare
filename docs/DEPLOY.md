@@ -145,7 +145,7 @@ Foram configurados `TOKEN_ENCRYPTION_KEY`, `CONSENT_SECRET`, `ACCESS_JWKS_URL`, 
 
 Revalide os segredos e bindings no ambiente antes de publicar. A transição de mensagens exige a ordem abaixo; aplicar todas as migrations enquanto o Worker antigo ainda grava nas tabelas legadas quebra o ingresso e os envios antigos. Publicação, segredos e migrations remotas precisam de autorização específica.
 
-Cadastre cada instância em `/connections` ou `POST /api/connections` com nome amigável, ID da instância, número opcional e token específico. A resposta de criação entrega uma única URL de webhook; não reutilize nem registre o segredo. Para MCP Events, habilite o evento live `Message` no formato JSON:API aceito pelo contrato da instância. Histórico, envios próprios e eventos de protocolo não geram notificações; o endpoint não é um arquivo geral.
+Cadastre cada instância em `/connections` ou `POST /api/connections` com nome amigável, ID da instância, número opcional e token específico. A resposta de criação entrega uma única URL de webhook. Para acompanhar mensagens recebidas e envios próprios, habilite os eventos live `Message` e `SendMessage` no formato JSON:API aceito pela instância. Histórico e eventos de protocolo ficam fora da seleção.
 
 ## Verificação
 
@@ -423,3 +423,10 @@ O campo operacional `retry_safe` começa desativado. Habilite-o para um destino 
 Aplique `0018_managed_webhook_filters.sql` no D1 antes de publicar. A migration converte o filtro armazenado das assinaturas criadas pela ferramenta para `conversationIds`. Ela preserva IDs, autorizações, chaves, estado e prazos. Os registros de MCP Events nativo preservam o formato de entrada da própria API.
 
 Após a troca de versão, confira se todas as assinaturas com destino gerenciado têm `conversationIds` no filtro salvo. Se a versão anterior criou ou renovou registros durante o corte, reaplique o SQL idempotente da migration. Atualize o catálogo do cliente e confira um caso aceito e um caso filtrado no receptor controlado. Antes de voltar a uma versão que lê somente a conversa singular, encerre as assinaturas que usam mais de uma conversa ou filtros de conteúdo. Consulte os [testes de aceitação](plans/MANAGED-WEBHOOK-FILTERS.md#acceptance-tests).
+
+## Migration de `message.activity`
+
+1. Em D1 local, exercite a atualização a partir de `0018_managed_webhook_filters.sql` com assinaturas nativas legadas, destinos gerenciados e entregas já selecionadas. Confira a preservação de IDs, autorizações, vigências, referências e entregas. Rode `npm run check` e o dry-run do Worker.
+2. Após autorização de release, confira as migrations pendentes e registre o ponto de restauração do D1. Aplique `0019_message_activity.sql` antes de publicar o Worker que anuncia o novo evento. A migration amplia o conjunto de nomes aceitos no armazenamento e mantém o formato dos registros legados.
+3. Em cliente MCP Events autenticado, confirme que o catálogo anuncia somente `message.activity`. Selecione mais de uma conversa e filtre uma mensagem sintética por direção e conteúdo. Confirme a entrega assinada com `name: "message.activity"` e compare o tipo, a direção e o ID no receptor controlado. O aplicativo deve fornecer seu callback sem solicitar URL de rotina ao usuário. Confira renovação, cancelamento e as operações compatíveis para uma assinatura nativa legada vigente.
+4. Antes de voltar para um Worker que desconhece `message.activity`, encerre as assinaturas desse evento e confirme a invalidação de suas entregas pendentes. Mantenha a migration aplicada. A revisão anterior pode interpretar uma assinatura nativa de várias conversas como um monitoramento de conexão inteira.

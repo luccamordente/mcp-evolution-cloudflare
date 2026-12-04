@@ -8,25 +8,25 @@ Decisão discutida em 07/11/2026 e reconciliada com a implementação em 08/11/2
 
 Os contratos atuais estão em [ARCHITECTURE.md](../ARCHITECTURE.md#ciclo-de-assinaturas-mcp-events), [TOOLS.md](../TOOLS.md#assinaturas-mcp-events) e [DEPLOY.md](../DEPLOY.md#filas-e-retenção-de-mcp-events). Os registros de publicação nesses documentos são evidências datadas, não garantias permanentes do ambiente remoto.
 
-## Evolução planejada do escopo
+## Evolução do escopo
 
-O [plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md) substitui a decisão de monitorar somente mensagens recebidas para `manage_webhook_subscription`. O plano inclui mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de tamanho da entrega. Uma entrega futura de MCP Events nativo oferecerá `message.activity`, uma assinatura que inclui mensagens recebidas e enviadas por padrão. O argumento opcional `events` permite selecionar os tipos de mensagem. As assinaturas existentes de `message.received` continuam recebendo somente mensagens de entrada. A retenção operacional e o uso do provedor como fonte do histórico continuam valendo.
+O fallback `manage_webhook_subscription` acompanha mensagens novas recebidas e enviadas, com texto ou legenda integral dentro do limite de entrega. O MCP Events nativo oferece `message.activity`, que inclui mensagens recebidas e enviadas por padrão. O argumento opcional `events` permite selecionar os tipos de mensagem. As assinaturas nativas legadas de `message.received` continuam acompanhando somente mensagens de entrada. [Plano de webhooks gerenciados](../plans/MANAGED-WEBHOOK-STANDARD-WEBHOOKS.md)
 
-Em 04/12/2026, definimos que cada assinatura de `message.activity` abrangerá de 1 a 25 conversas explícitas de uma conexão. O usuário poderá omitir a conexão para usar a padrão. Exigir as conversas evita que a omissão desse argumento estenda o acompanhamento à conta inteira. O aplicativo fornecerá o callback HTTPS e o segredo no protocolo. O usuário poderá configurar o acompanhamento sem criar uma rotina ou informar sua URL.
+Em 04/12/2026, definimos que cada assinatura de `message.activity` abrange de 1 a 25 conversas explícitas de uma conexão. O usuário pode omitir a conexão para usar a padrão. Exigir as conversas evita que a omissão estenda o acompanhamento à conta inteira. O aplicativo fornece o callback HTTPS e o segredo no protocolo. O usuário pode configurar o acompanhamento diretamente no aplicativo.
 
-O WaPilot aplicará os mesmos critérios do fallback às mensagens recebidas e enviadas. A conversa deve estar na lista e a mensagem deve corresponder a pelo menos um item de cada lista opcional informada. A busca por palavras-chave usa o texto ou a legenda integral. O filtro de menções usa as menções estruturadas da própria mensagem. A notificação nativa levará uma prévia de até 2.000 pontos de código Unicode, inclusive quando o trecho que motivou a seleção ficar fora da prévia. O aplicativo poderá consultar `get_message` enquanto a mensagem estiver disponível no provedor.
+O WaPilot aplica os mesmos critérios do fallback às mensagens recebidas e enviadas. A conversa deve estar na lista e a mensagem deve corresponder a pelo menos um item de cada lista opcional informada. A busca por palavras-chave usa o texto ou a legenda integral. O filtro de menções usa as menções estruturadas da própria mensagem. A notificação nativa leva uma prévia de até 2.000 pontos de código Unicode, inclusive quando o trecho que motivou a seleção fica fora da prévia. O aplicativo pode consultar `get_message` enquanto a mensagem estiver disponível no provedor.
 
-O acompanhamento contínuo usará vigências de até sete dias. O aplicativo renovará a assinatura antes de `refreshBefore` enquanto o objetivo de acompanhamento estiver em vigor. Se a renovação cessar, a assinatura expirará.
+O acompanhamento contínuo usa vigências de até sete dias. O aplicativo renova a assinatura antes de `refreshBefore` enquanto o objetivo estiver em vigor. Se a renovação cessar, a assinatura expira.
 
-A partir da introdução de `message.activity`, o catálogo nativo anunciará somente esse evento. O WaPilot aceitará a renovação e o encerramento das assinaturas nativas vigentes de `message.received`, inclusive as que abrangem uma conexão inteira. Para criar uma assinatura apenas de entrada, o cliente usará `message.activity` com `events: ["message.received"]` e escolherá as conversas.
+O catálogo nativo anuncia somente `message.activity`. O WaPilot aceita a renovação e o encerramento das assinaturas nativas vigentes de `message.received`, inclusive as que abrangem uma conexão inteira. Para criar uma assinatura apenas de entrada, o cliente usa `message.activity` com `events: ["message.received"]` e escolhe as conversas.
 
-Ao substituir uma assinatura por `message.activity`, a nova assinatura começará a acompanhar mensagens na ativação, como no webhook de fallback. O intervalo entre encerramento e ativação ficará fora da cobertura. A recriação não acionará uma consulta automática ao histórico nem a reentrega de mensagens desse intervalo.
+Ao substituir uma assinatura por `message.activity`, a nova assinatura acompanha mensagens desde a ativação, como no webhook de fallback. O intervalo entre encerramento e ativação fica fora da cobertura.
 
 ## Decisões confirmadas
 
 O WaPilot não mantém um histórico próprio de conversas. Assinaturas são persistidas durante sua vigência e a retenção temporária de conteúdo se limita ao necessário para entregar notificações correspondentes a assinaturas ativas e autorizadas; recebimentos sem assinatura interessada não justificam armazenar seu conteúdo.
 
-O evento inicial é `message.received`, somente para mensagens novas recebidas, com filtros por conexão e, opcionalmente, conversa. Mensagens enviadas, sincronização de histórico e confirmações de leitura ficam fora desse evento. O contrato atual de filtros individuais, aliases e grupos está em [TOOLS.md](../TOOLS.md#assinaturas-mcp-events).
+O primeiro evento nativo, `message.received`, acompanha somente mensagens novas recebidas, com filtros por conexão e, opcionalmente, conversa. [Contrato atual de assinaturas MCP Events](../TOOLS.md#assinaturas-mcp-events)
 
 O código não lê nem grava o cache local de conteúdo enviado ou o arquivo geral de webhooks. Listagem, leitura integral e encaminhamento dependem da retenção do provedor, aceitando que mensagens ausentes nele fiquem indisponíveis; o envio continua devolvendo o identificador da mensagem. Essa escolha reduz a retenção local de conteúdo e elimina a manutenção de um segundo histórico.
 

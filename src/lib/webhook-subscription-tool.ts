@@ -107,13 +107,12 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
   const principalKey = await sha256(JSON.stringify(owner));
   // The earlier Worker can read two-direction subscriptions through their original stored filter shape.
   const storedFilter = events.length === 1 ? filter : filterWithoutEvents;
-  const { canonical, previous } = await webhookSubscriptionFingerprints(principalKey, url.href, filter);
-  const canonicalId = 'sub_' + canonical;
+  const { canonical, previous, filterStopId } = await webhookSubscriptionFingerprints(principalKey, url.href, filter);
   const existing = previous ? await findEquivalentWebhook(env.DB, owner, principalKey, url.href, filter) : undefined;
   if (previous && !existing && await eventSubscriptionStopped(env.DB, owner.userId, 'sub_' + previous)) {
     return result({ code: 'subscription_unavailable', message: 'WaPilot could not subscribe with this filter and destination.' }, true);
   }
-  const id = existing?.id ?? canonicalId;
+  const id = existing?.id ?? 'sub_' + canonical;
   const destinationId = existing?.destinationId ?? 'mcp_' + canonical;
   const argumentsJson = existing?.argumentsJson ?? JSON.stringify(storedFilter);
   const canary = env.WEBHOOK_MANAGED_CANARY_GRANT_ID;
@@ -141,7 +140,13 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
         SELECT ?1,u.id,c.id,?2,'Webhook',?3,?4,?5,?6,?7,?8,?9,?10,?17 FROM users u JOIN whatsapp_connections c ON c.user_id = u.id
         WHERE u.id = ?11 AND u.status = 'active' AND c.id = ?12
         AND (?15 IS NULL OR EXISTS (SELECT 1 FROM webhook_destinations WHERE id = ?1 AND version = ?15))
-        AND NOT EXISTS (SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id IN (?13, ?18))
+        AND NOT EXISTS (
+          SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id = ?13
+          OR (s.subscription_id = ?18 AND NOT EXISTS (
+            SELECT 1 FROM event_subscriptions active WHERE active.id = ?13 AND active.state = 'active'
+            AND active.expires_at > MAX(?14, CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER))
+          ))
+        )
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = u.id AND r.grant_id = ?2 AND r.expires_at > ?14)
         ON CONFLICT(id) DO UPDATE SET encrypted_key = excluded.encrypted_key, delivery_mode = excluded.delivery_mode,
           conversation_ids = excluded.conversation_ids,
@@ -159,7 +164,7 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
         destinationId, owner.grantId, url.href, url.hostname, JSON.stringify(conversationIds), sender,
         managed ? 'managed' : 'legacy', sender === null ? 0 : 1, signing.hash, signing.encrypted,
         owner.userId, connectionId, id, now, current?.version ?? null, EVENT_SECRET_ROTATION_MS,
-        grant.expiresAt === undefined ? null : grant.expiresAt * 1000, canonicalId),
+        grant.expiresAt === undefined ? null : grant.expiresAt * 1000, filterStopId ?? null),
       env.DB.prepare(`INSERT INTO event_subscriptions
         (id,user_id,provider_user_id,grant_id,client_id,resource,principal_key,connection_id,event_name,
           arguments_json,conversation_id,callback_url,state,expires_at,activated_at,destination_id)
@@ -167,14 +172,14 @@ async function subscribe(env: Env, oauth: OAuth, owner: EventPrincipal, input: S
         FROM webhook_destinations d JOIN users u ON u.id = d.user_id AND u.status = 'active'
         JOIN whatsapp_connections c ON c.id = d.connection_id AND c.user_id = d.user_id
         WHERE d.id = ?10 AND d.user_id = ?11 AND d.grant_id = ?12 AND d.connection_id = ?13 AND changes() = 1
-        AND NOT EXISTS (SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id IN (?1, ?14))
+        AND NOT EXISTS (SELECT 1 FROM event_subscription_stops s WHERE s.subscription_id = ?1)
         AND NOT EXISTS (SELECT 1 FROM event_grant_revocations r WHERE r.user_id = d.user_id AND r.grant_id = d.grant_id AND r.expires_at > ?9)
         ON CONFLICT(id) DO UPDATE SET state = 'active', expires_at = excluded.expires_at,
           arguments_json = excluded.arguments_json, conversation_id = excluded.conversation_id,
           activated_at = CASE WHEN event_subscriptions.state = 'active' AND event_subscriptions.expires_at > ?9
             THEN event_subscriptions.activated_at ELSE excluded.activated_at END, version = event_subscriptions.version + 1
         RETURNING expires_at AS expiresAt`).bind(id, owner.providerUserId, owner.clientId, owner.resource, principalKey,
-        argumentsJson, firstConversationId, expiresAt, now, destinationId, owner.userId, owner.grantId, connectionId, canonicalId),
+        argumentsJson, firstConversationId, expiresAt, now, destinationId, owner.userId, owner.grantId, connectionId),
     ]);
     const row = subscription.results[0];
     if (row) return result({

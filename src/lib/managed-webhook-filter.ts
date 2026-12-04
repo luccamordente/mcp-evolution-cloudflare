@@ -115,7 +115,7 @@ export async function webhookSubscriptionFingerprints(principalKey: string, url:
     fingerprint({ ...identityFilter, keywords }),
     fingerprint(identityFilter),
   ]);
-  return { canonical, previous };
+  return { canonical, previous, filterStopId: 'webhook-filter:' + canonical };
 }
 
 export function readActivityFilter(json: string, connectionId: string) {

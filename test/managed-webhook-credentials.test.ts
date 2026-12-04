@@ -421,31 +421,36 @@ it('keeps an unverified destination failure from replaying a potentially started
   }
 });
 
-it('keeps the historical webhook ID and respects an owner stop after cleanup', async () => {
+it('renews the retained historical webhook and respects its owner stop after cleanup', async () => {
   const { owner, email, url, connectionId, subscribe, emit } = await subscription(fixture, 'fixture-a@example.test');
   const principal = {
     userId: owner.userId, providerUserId: encodeURIComponent(email), grantId: owner.grantId,
     clientId: owner.clientId, resource: 'https://mcp.invalid/mcp',
   };
   const principalKey = digest(principal);
-  const filter = { connectionId, conversationIds: [conversationId], keywords: ['A'.repeat(99) + 'İ'] };
-  const fingerprint = digest([principalKey, 'bearer', url, 'message.received', filter]);
-  const id = 'sub_' + fingerprint;
-  const destinationId = 'mcp_' + fingerprint;
-  await fixture.db.batch([
-    fixture.db.prepare(`INSERT INTO webhook_destinations
-      (id, user_id, connection_id, grant_id, label, url, hostname, conversation_ids, delivery_mode, bearer_enabled)
-      VALUES (?, ?, ?, ?, 'Webhook', ?, ?, ?, 'managed', 0)`)
-      .bind(destinationId, owner.userId, connectionId, owner.grantId, url, host, JSON.stringify([conversationId])),
-    fixture.db.prepare(`INSERT INTO event_subscriptions
-      (id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id, event_name,
-        arguments_json, conversation_id, callback_url, state, expires_at, activated_at, destination_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'message.received', ?, ?, '', 'active', ?, ?, ?)`)
-      .bind(id, owner.userId, principal.providerUserId, owner.grantId, owner.clientId, principal.resource, principalKey,
-        connectionId, JSON.stringify(filter), conversationId, Date.now() + 60_000, Date.now() - 60_000, destinationId),
-  ]);
+  const equivalentKeyword = 'a'.repeat(99) + 'İ';
+  async function seedWebhook(keyword: string) {
+    const filter = { connectionId, conversationIds: [conversationId], keywords: [keyword] };
+    const fingerprint = digest([principalKey, 'bearer', url, 'message.received', filter]);
+    const id = 'sub_' + fingerprint;
+    const destinationId = 'mcp_' + fingerprint;
+    await fixture.db.batch([
+      fixture.db.prepare(`INSERT INTO webhook_destinations
+        (id, user_id, connection_id, grant_id, label, url, hostname, conversation_ids, delivery_mode, bearer_enabled)
+        VALUES (?, ?, ?, ?, 'Webhook', ?, ?, ?, 'managed', 0)`)
+        .bind(destinationId, owner.userId, connectionId, owner.grantId, url, host, JSON.stringify([conversationId])),
+      fixture.db.prepare(`INSERT INTO event_subscriptions
+        (id, user_id, provider_user_id, grant_id, client_id, resource, principal_key, connection_id, event_name,
+          arguments_json, conversation_id, callback_url, state, expires_at, activated_at, destination_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'message.received', ?, ?, '', 'active', ?, ?, ?)`)
+        .bind(id, owner.userId, principal.providerUserId, owner.grantId, owner.clientId, principal.resource, principalKey,
+          connectionId, JSON.stringify(filter), conversationId, Date.now() + 60_000, Date.now() - 60_000, destinationId),
+    ]);
+    return id;
+  }
 
-  expect(await subscribe({}, null, undefined, ['a'.repeat(99) + 'İ'])).toMatchObject({
+  const id = await seedWebhook('A'.repeat(99) + 'İ');
+  expect(await subscribe({}, null, undefined, [equivalentKeyword])).toMatchObject({
     structuredContent: { data: { subscriptionId: id, refreshBefore: null } },
   });
   const jobs = await emit(false, { content: { text: 'a'.repeat(99) + 'i\u0307' } });
@@ -453,11 +458,16 @@ it('keeps the historical webhook ID and respects an owner stop after cleanup', a
   await fixture.queue(jobs);
   expect(requests.at(-1)).toMatchObject({ url });
 
-  const path = '/api/connections/' + connectionId + '/subscriptions/' + id;
-  expect((await fixture.fetch(path, { method: 'DELETE' })).status).toBe(200);
+  const path = '/api/connections/' + connectionId + '/subscriptions/';
+  const siblingId = await seedWebhook(equivalentKeyword);
+  expect((await fixture.fetch(path + siblingId, { method: 'DELETE' })).status).toBe(200);
+  expect(await subscribe({}, null, undefined, [equivalentKeyword])).toMatchObject({
+    structuredContent: { data: { subscriptionId: id, refreshBefore: null } },
+  });
+  expect((await fixture.fetch(path + id, { method: 'DELETE' })).status).toBe(200);
   expect((await fixture.scheduled(Date.now() + 86_400_100)).outcome).toBe('ok');
-  expect((await fixture.fetch(path)).status).toBe(404);
-  expect((await subscribe({}, null, undefined, ['a'.repeat(99) + 'İ'])).isError).toBe(true);
+  expect((await fixture.fetch(path + id)).status).toBe(404);
+  expect((await subscribe({}, null, undefined, [equivalentKeyword])).isError).toBe(true);
 });
 
 it('keeps the default bearer-only coverage inbound until conversion in place', async () => {

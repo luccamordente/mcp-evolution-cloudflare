@@ -102,8 +102,7 @@ export async function stopEventSubscription(db: D1Database, scope: Scope, id: st
   const filter = webhook && readManagedWebhookFilter(webhook.arguments_json);
   const fingerprints = webhook && filter
     ? await webhookSubscriptionFingerprints(webhook.principal_key, webhook.url, filter) : undefined;
-  const canonicalId = fingerprints?.previous ? 'sub_' + fingerprints.canonical : id;
-  const stopIds = canonicalId === id ? [id] : [id, canonicalId];
+  const stopIds = fingerprints?.filterStopId ? [id, fingerprints.filterStopId] : [id];
   const [insert, , , stopped] = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO event_subscription_stops (subscription_id, user_id)
       SELECT stop_ids.value, s.user_id FROM event_subscriptions s JOIN users u ON u.id = s.user_id AND u.status = 'active'

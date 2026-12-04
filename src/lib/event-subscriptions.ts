@@ -163,7 +163,7 @@ export async function describeEventSubscriptions(rows: SubscriptionRecord[], oau
         deliveryKind: 'signed',
         callbackUrl: row.callbackUrl,
         ...(row.eventName === 'message.activity'
-          ? { conversationIds: readActivityFilter(row.argumentsJson, row.connectionId)?.filter.conversationIds ?? [] }
+          ? { conversationIds: readActivityFilter(row.argumentsJson, row.connectionId)?.conversationIds ?? [] }
           : { conversationId: row.conversationId }),
       };
     return {

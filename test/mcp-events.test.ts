@@ -55,8 +55,15 @@ it('discovers only message.activity through authenticated stateless MCP on the p
     expect(pattern.test(' \t')).toBe(false);
   }
   expect(keyword.maxLength).toBeUndefined();
-  expect(catalog.body.result.events[0].description).toMatch(/starts when .* activated/);
-  expect(catalog.body.result.events[0].description).not.toContain('search_messages');
+  const { description } = catalog.body.result.events[0];
+  expect(description).toMatch(/starts when .* activated/);
+  expect(description).not.toContain('search_messages');
+  expect(description).toMatch(/new subscriptions require.*connectionId/i);
+  expect(description).toMatch(/implicit connection.*renew.*active.*cancel.*original.*arguments/i);
+  expect(description).toMatch(/omit ttlMs.*seven days/i);
+  expect(description).toMatch(/positive integer.*milliseconds.*up to seven days/i);
+  expect(description).toMatch(/refreshBefore.*ISO 8601/i);
+  expect(description).toMatch(/ttlMs: null.*no expiry.*refreshBefore: null/i);
 });
 
 function subscription(arguments_:Record<string,unknown> = {}, url = callback) {
@@ -214,6 +221,24 @@ it.each(['invalid','truncated','redirect','malformed'] as const)('does not activ
   expect(response.body.error).toMatchObject({code:-32015,data:{reason:'challenge_failed'}});
   const row = await fixture.db.prepare('SELECT state, encrypted_secret FROM event_subscriptions WHERE callback_url = ?').bind(callback+'/'+invalid).first();
   expect(row).toMatchObject({state:'pending',encrypted_secret:null});
+});
+
+it('cleans failed verification metadata even when the requested subscription has no expiry', async () => {
+  const url = callback+'/failed-indefinite';
+  const now = Date.now();
+  mode = 'invalid';
+  try {
+    const input = { ...subscription({},url), ttlMs:null };
+    const response = await fixture.rpc(account.accessToken,'events/subscribe',input);
+    expect(response.body.error).toMatchObject({code:-32015,data:{reason:'challenge_failed'}});
+    const lookup = fixture.db.prepare('SELECT state FROM event_subscriptions WHERE callback_url = ?').bind(url);
+    expect(await lookup.first()).toEqual({state:'pending'});
+
+    expect((await fixture.scheduled(now+8*86_400_000+60_000)).outcome).toBe('ok');
+    expect(await lookup.first()).toBeNull();
+  } finally {
+    mode = 'valid';
+  }
 });
 
 it('does not reactivate a subscription when cancellation wins an outstanding challenge', async () => {

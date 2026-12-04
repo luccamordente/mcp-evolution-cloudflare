@@ -16,6 +16,7 @@ const messageFilterFields = {
 };
 
 export const messageActivityEvents = ['message.received', 'message.sent'] as const;
+type MessageActivityEvent = typeof messageActivityEvents[number];
 const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2)
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
 const optionalActivityEventsSchema = activityEventsSchema.optional().meta({
@@ -24,6 +25,9 @@ const optionalActivityEventsSchema = activityEventsSchema.optional().meta({
 });
 export const managedWebhookFilterSchema = z.strictObject({
   connectionId: z.uuid(), ...messageFilterFields, events: optionalActivityEventsSchema,
+});
+export const effectiveWebhookFilterSchema = managedWebhookFilterSchema.extend({
+  events: activityEventsSchema.meta({ uniqueItems: true }),
 });
 const activityFilterSchema = z.strictObject({
   connectionId: z.uuid().describe('The WaPilot connection ID owned by the subscriber.').optional(),
@@ -103,7 +107,7 @@ export function readActivityFilter(json: string, connectionId: string) {
     if (!parsed.success) return undefined;
     const { connectionId: explicitConnection, events, ...filter } = parsed.data;
     if (explicitConnection !== undefined && explicitConnection !== connectionId) return undefined;
-    return { filter: { connectionId, ...canonicalMessageFilters(filter, foldKeyword) }, events };
+    return { connectionId, ...canonicalMessageFilters(filter, foldKeyword), events };
   } catch {
     return undefined;
   }
@@ -119,13 +123,15 @@ export function readManagedWebhookFilter(json: string) {
   }
 }
 
-export function matchesManagedWebhookFilter(filter: MessageFilters & { connectionId: string }, message: {
+export function matchesMessageFilter(filter: MessageFilters & { connectionId: string; events: readonly MessageActivityEvent[] }, message: {
   connectionId: string;
   conversationIds: readonly string[];
+  event: MessageActivityEvent;
   text: string;
   mentions: readonly string[] | undefined;
 }): boolean {
   if (filter.connectionId !== message.connectionId
+    || !filter.events.includes(message.event)
     || !filter.conversationIds.some(id => message.conversationIds.includes(id))) return false;
   if (filter.keywords) {
     const content = foldKeyword(message.text);

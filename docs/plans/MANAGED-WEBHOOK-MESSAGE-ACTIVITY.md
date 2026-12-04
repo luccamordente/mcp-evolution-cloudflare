@@ -1,0 +1,16 @@
+# message.activity no webhook e no MCP Events
+
+A ferramenta `manage_webhook_subscription` é a referência de API do WaPilot para assinaturas de mensagens. A mudança no webhook limita-se ao nome do evento e à escolha das direções acompanhadas.
+
+## Webhook
+
+- O callback passará a usar `name: "message.activity"` nas duas direções. O receptor continuará recebendo o tipo concreto da ocorrência em `type`, a direção em `data.direction`, o texto ou a legenda integral em `data.text` e os metadados disponíveis.
+- A ferramenta aceitará `filter.events` opcional com `message.received`, `message.sent` ou ambos. Omitir a lista equivale a selecionar ambos. A seleção será aplicada junto com os critérios de conversa, palavras-chave e menções.
+- O cadastro usa `filter`, com `connectionId` e `conversationIds` obrigatórios. A ferramenta continua retornando `subscriptionId`, que também identifica a assinatura no cancelamento. URL, credenciais e prazos seguem o contrato da ferramenta, inclusive `ttlMs: null` para vigência sem expiração.
+- As assinaturas existentes passam a emitir o novo nome automaticamente. Preservar identidade, destino, credenciais, prazo e filtros. Uma assinatura anterior à seleção de direções equivale a ambas, inclusive ao renovar. O corte dispensa recadastro e não oferece um modo legado.
+
+## Alinhamento do MCP Events
+
+O contrato de produto do nativo deverá acompanhar o da ferramenta. As divergências conhecidas na implementação da #84 são a conexão implícita para novas assinaturas, a entrega de uma prévia em vez do conteúdo do webhook e o prazo finito concedido para `ttlMs: null`. Ajustar o nativo para exigir a conexão no novo cadastro, entregar o conteúdo e os metadados do webhook dentro do limite de 256 KiB e conceder vigência sem expiração quando solicitada. Preservar o escopo e a autorização das assinaturas existentes.
+
+O perfil MCP define o envelope dos métodos. O aplicativo fornece o callback e o segredo em `delivery`, transmite os filtros em `arguments`, recebe o identificador em `id` e encerra a assinatura com o nome, argumentos e URL originais. A concessão de vigência sem expiração é representada por `refreshBefore: null`. [Perfil MCP Events](https://developers.openai.com/plugins/build/mcp-events)

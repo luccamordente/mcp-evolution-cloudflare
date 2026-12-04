@@ -39,7 +39,7 @@ it('delivers one signed event through the validated webhook and native queue han
   expect(jobs).toEqual([expect.any(String)]);
   expect(requests).toHaveLength(1);
   const request=requests[0],event=JSON.parse(request.body);
-  expect(event).toEqual({eventId:expect.stringMatching(/^evt_/),name:'message.activity',timestamp:new Date(payload.data.attributes.at).toISOString(),data:{event:'message.received',direction:'inbound',connectionId:account.connections[0],conversationId:fixtureChat,messageId:'first',author:'5511',timestamp:new Date(payload.data.attributes.at).toISOString(),type:'text/plain',preview:'Olá, mundo 🌎',previewTruncated:false},cursor:null});
+  expect(event).toEqual({eventId:expect.stringMatching(/^evt_/),name:'message.activity',timestamp:new Date(payload.data.attributes.at).toISOString(),data:{event:'message.received',direction:'inbound',connectionId:account.connections[0],conversationId:fixtureChat,messageId:'first',author:'5511',timestamp:new Date(payload.data.attributes.at).toISOString(),type:'text/plain',text:'Olá, mundo 🌎'},cursor:null});
   expect(request.headers['webhook-id']).toBe(event.eventId);
   expect(request.headers['X-MCP-Subscription-Id']).toBe(sub.body.result.id);
   expect(request.headers['webhook-signature']).toBe('v1,'+createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(`${event.eventId}.${request.headers['webhook-timestamp']}.${request.body}`).digest('base64'));
@@ -59,7 +59,7 @@ it.each(['receipt_only','pending_decryption'] as const)('ignores %s before sourc
   const original={...base,data:{...base.data,attributes:{...base.data.attributes,body:{text:'Resolved original'}},meta:{...base.data.meta,observation:{version:1,state:'original_received',observedAt:Date.now(),timestampSource:'message'}}}};
   await Promise.all([ingress(original),ingress(original)]);
   expect(await drain()).toHaveLength(1);
-  expect(requests.slice(before).map(request=>JSON.parse(request.body).data)).toEqual([expect.objectContaining({messageId:id,preview:'Resolved original'})]);
+  expect(requests.slice(before).map(request=>JSON.parse(request.body).data)).toEqual([expect.objectContaining({messageId:id,text:'Resolved original'})]);
 });
 
 it.each(['receipt_only','pending_decryption'] as const)('keeps the original notification unchanged when %s arrives late',async state=>{
@@ -73,7 +73,7 @@ it.each(['receipt_only','pending_decryption'] as const)('keeps the original noti
   expect((await ingress(incomplete)).status).toBe(202);
   expect((await fixture.db.prepare('SELECT d.id,d.body,d.state FROM event_deliveries d JOIN event_sources s ON s.id = d.source_id WHERE s.connection_id = ? AND s.message_id = ?').bind(account.connections[0],id).all()).results).toEqual(stored);
   expect(await drain()).toHaveLength(1);
-  expect(requests.slice(before).map(request=>JSON.parse(request.body).data)).toEqual([expect.objectContaining({messageId:id,preview:'Resolved before delayed observation'})]);
+  expect(requests.slice(before).map(request=>JSON.parse(request.body).data)).toEqual([expect.objectContaining({messageId:id,text:'Resolved before delayed observation'})]);
   await ingress(incomplete);
   expect(await drain()).toEqual([]);
   expect(requests).toHaveLength(before+1);
@@ -88,7 +88,7 @@ it.each([
   const before=requests.length, base=message('unclassified-'+before,'Legacy content');
   expect((await ingress({...base,data:{...base.data,meta:{...base.data.meta,observation}}})).status).toBe(202);
   expect(await drain()).toHaveLength(1);
-  expect(JSON.parse(requests[before].body).data).toMatchObject({messageId:base.data.id,preview:'Legacy content'});
+  expect(JSON.parse(requests[before].body).data).toMatchObject({messageId:base.data.id,text:'Legacy content'});
 });
 
 it('filters before storing content and never fans an existing source out to a later subscription',async()=>{
@@ -115,15 +115,16 @@ it('filters before storing content and never fans an existing source out to a la
   hook=original;
 });
 
-it('keeps the first 2000 Unicode codepoints and only allowlisted media metadata',async()=>{
+it('preserves Unicode text and exposes only allowlisted media metadata',async()=>{
   const before=requests.length;
-  const payload=message('unicode','🌎'.repeat(1999)+'á'+'🌵 fim');
+  const text='🌎'.repeat(1999)+'á'+'🌵 fim';
+  const payload=message('unicode',text);
   await ingress(payload); await drain();
-  expect(JSON.parse(requests[before].body).data).toMatchObject({preview:'🌎'.repeat(1999)+'á',previewTruncated:true});
+  expect(JSON.parse(requests[before].body).data).toMatchObject({text});
   const media=message('media') as any;
   media.data.attributes={at:Date.now(),encodingFormat:'image/jpeg',filename:'foto.jpg',body:{medias:[{encodingFormat:'image/jpeg',fileName:'foto.jpg',fileSize:123,url:'https://private.invalid/secret',content:'base64-private',unknown:'private metadata'}]}};
   await ingress(media); await drain();
-  expect(JSON.parse(requests[before+1].body).data).toEqual({event:'message.received',direction:'inbound',connectionId:account.connections[0],conversationId:fixtureChat,messageId:'media',author:'5511',timestamp:new Date(media.data.attributes.at).toISOString(),type:'image/jpeg',preview:'',previewTruncated:false,media:{mimeType:'image/jpeg',fileName:'foto.jpg',size:123}});
+  expect(JSON.parse(requests[before+1].body).data).toEqual({event:'message.received',direction:'inbound',connectionId:account.connections[0],conversationId:fixtureChat,messageId:'media',author:'5511',timestamp:new Date(media.data.attributes.at).toISOString(),type:'image/jpeg',text:'',media:{mimeType:'image/jpeg',fileName:'foto.jpg',size:123}});
   expect(requests[before+1].body).not.toContain('private');
 });
 

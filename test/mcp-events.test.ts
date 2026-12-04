@@ -87,16 +87,17 @@ it('renews one canonical subscription concurrently and keeps its original defaul
   };
   const first = await fixture.rpc(account.accessToken,'events/subscribe',subscription(args));
   expect(first.body.result).toBeDefined();
-  await fixture.db.batch([
-    fixture.db.prepare('UPDATE whatsapp_connections SET is_default = 0 WHERE user_id = ?').bind(account.userId),
-    fixture.db.prepare('UPDATE whatsapp_connections SET is_default = 1 WHERE id = ?').bind(account.connections[1]),
-  ]);
+  expect((await fixture.fetch('/api/connections/'+account.connections[1]+'/default',{method:'POST'})).status).toBe(200);
   const refreshed = await Promise.all(Array.from({length:6},()=>fixture.rpc(account.accessToken,'events/subscribe',{...subscription(equivalent),ttlMs:60000})));
   expect(refreshed.map(r=>r.body.result?.id)).toEqual(Array(6).fill(first.body.result.id));
   const rows = await fixture.db.prepare('SELECT connection_id, expires_at FROM event_subscriptions WHERE id = ?').bind(first.body.result.id).all();
   expect(rows.results).toHaveLength(1);
   expect(rows.results[0]).toMatchObject({connection_id:account.connections[0]});
   expect(Number(rows.results[0].expires_at)).toBeLessThanOrEqual(Date.now()+60000);
+  const explicit = await fixture.rpc(account.accessToken,'events/subscribe',subscription({...equivalent,connectionId:account.connections[0]}));
+  const sentOnly = await fixture.rpc(account.accessToken,'events/subscribe',subscription({...equivalent,events:['message.sent']}));
+  expect(explicit.body.result.id).not.toBe(first.body.result.id);
+  expect(sentOnly.body.result.id).not.toBe(first.body.result.id);
   const cancelled = await fixture.rpc(account.accessToken,'events/unsubscribe',{name:'message.activity',arguments:equivalent,delivery:{mode:'webhook',url:callback}});
   expect(cancelled.body.result).toMatchObject({resultType:'complete'});
   expect((await fixture.db.prepare('SELECT state FROM event_subscriptions WHERE id = ?').bind(first.body.result.id).first())?.state).toBe('cancelled');
@@ -391,7 +392,12 @@ it('renews and stops migrated legacy subscriptions without creating or reactivat
       expect(Date.parse(renewal.body.result.refreshBefore)).toBeGreaterThan(expiresAt);
     }
     await legacy.queue(jobs);
-    expect(received).toMatchObject([{name:'message.received',data:{messageId:'queued-before-migration'}}]);
+    const timestamp = new Date(now).toISOString();
+    expect(received).toEqual([{
+      eventId:expect.stringMatching(/^evt_/),name:'message.received',timestamp,cursor:null,
+      data:{connectionId,conversationId:'15550000001',messageId:'queued-before-migration',author:'15550000001',
+        timestamp,type:'text/plain',preview:'Synthetic message',previewTruncated:false},
+    }]);
     for (const params of [whole,scoped]) {
       expect((await stop(owner.accessToken,params)).body.result).toMatchObject({resultType:'complete'});
       expect((await stop(owner.accessToken,params)).body.result).toMatchObject({resultType:'complete'});
@@ -402,6 +408,37 @@ it('renews and stops migrated legacy subscriptions without creating or reactivat
     expect((await observe('after-cancellation',Date.now())).status).toBe(202);
     expect(legacy.published).toEqual([]);
   } finally {
+    await legacy.runtime.dispose();
+  }
+});
+
+it('cannot renew a migrated legacy subscription that expires during callback verification', async () => {
+  let startVerification!: () => void, finishVerification: (() => void) | undefined;
+  const started = new Promise<void>(resolve => { startVerification = resolve; });
+  const legacy = await eventRuntime(async request => {
+    const {body} = await request.json() as {body:string};
+    await new Promise<void>(resolve => {
+      finishVerification = resolve;
+      startVerification();
+    });
+    return Response.json({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})});
+  },'0018_managed_webhook_filters.sql');
+  try {
+    const owner = await legacy.issue();
+    const now = Date.now(), expiresAt = now + 60_000;
+    const url = callback+'/legacy-expiration-race';
+    await seedLegacyMcpEventSubscription(legacy,owner,{url,secret,expiresAt,activatedAt:now-600_000});
+    await legacy.migrate('0018_managed_webhook_filters.sql','0019_message_activity.sql');
+    await legacy.clock(now);
+    const input = {name:'message.received',delivery:{mode:'webhook',url,secret}};
+    const pending = legacy.rpc(owner.accessToken,'events/subscribe',input);
+    await started;
+    await legacy.clock(expiresAt);
+    finishVerification?.();
+    expect((await pending).body.error).toMatchObject({code:-32015,data:{reason:'superseded'}});
+    expect((await legacy.rpc(owner.accessToken,'events/subscribe',input)).body.error).toMatchObject({code:-32602});
+  } finally {
+    finishVerification?.();
     await legacy.runtime.dispose();
   }
 });

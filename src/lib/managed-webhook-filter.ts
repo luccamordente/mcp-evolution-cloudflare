@@ -4,24 +4,25 @@ const phoneOrLid = /^\d+(?:(?::\d+)?@(?:s\.whatsapp\.net|lid))?$/;
 const conversationId = /^(?:\d+(?:(?::\d+)?@(?:s\.whatsapp\.net|lid))?|\d+(?:-\d+)?@g\.us)$/;
 
 const keywordLength = /^[\s\S]{1,100}$/u;
+const keyword = z.string().trim().regex(keywordLength);
 
-const messageFiltersSchema = z.strictObject({
+const messageFilterFields = {
   conversationIds: z.array(z.string().trim().max(200).regex(conversationId)).min(1).max(25)
     .describe('Exact conversation IDs on this connection. Include at least one direct chat or group.'),
-  keywords: z.array(z.string().trim().refine(value => keywordLength.test(value), 'WaPilot requires a phrase of 1 to 100 Unicode characters.')
-    .meta({ minLength: 1, maxLength: 100 })).min(1).max(20).optional()
+  keywords: z.array(keyword).min(1).max(20).optional()
     .describe('Match any of these literal phrases in the full text or caption, ignoring case. Each phrase can contain up to 100 Unicode characters.'),
   mentions: z.array(z.string().trim().max(200).regex(phoneOrLid)).min(1).max(20).optional()
     .describe('Match any of these user IDs in the structured WhatsApp mentions. Accepts phone numbers, phone JIDs and LIDs.'),
-});
+};
 
-export const managedWebhookFilterSchema = messageFiltersSchema.extend({ connectionId: z.uuid() });
+export const managedWebhookFilterSchema = z.strictObject({ connectionId: z.uuid(), ...messageFilterFields });
 
 export const messageActivityEvents = ['message.received', 'message.sent'] as const;
 const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2)
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
-const storedActivitySchema = messageFiltersSchema.extend({
+const storedActivitySchema = z.strictObject({
   connectionId: z.uuid().optional().describe('Omit to fix the current default connection on first subscription.'),
+  ...messageFilterFields,
   events: activityEventsSchema,
 });
 export const messageActivityArgumentsSchema = storedActivitySchema.extend({
@@ -31,8 +32,19 @@ export const messageActivityArgumentsSchema = storedActivitySchema.extend({
   }),
 });
 
-type MessageFilters = z.infer<typeof messageFiltersSchema>;
+export const messageActivityArgumentsJsonSchema = z.toJSONSchema(messageActivityArgumentsSchema, {
+  io: 'input',
+  override({ zodSchema, jsonSchema }) {
+    if (zodSchema !== keyword) return;
+    // JSON Schema length counts code points without relying on a regex flag.
+    delete jsonSchema.pattern;
+    jsonSchema.minLength = 1;
+    jsonSchema.maxLength = 100;
+  },
+});
+
 type ManagedWebhookFilter = z.infer<typeof managedWebhookFilterSchema>;
+type MessageFilters = Omit<ManagedWebhookFilter, 'connectionId'>;
 
 function canonicalWebhookConversation(value: string): string {
   return /^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(value)?.[1] ?? value;

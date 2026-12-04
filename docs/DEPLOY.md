@@ -430,3 +430,11 @@ Após a troca de versão, confira se todas as assinaturas com destino gerenciado
 2. Após autorização de release, confira as migrations pendentes e registre o ponto de restauração do D1. Aplique `0019_message_activity.sql` antes de publicar o Worker que anuncia o novo evento. A migration amplia o conjunto de nomes aceitos no armazenamento e mantém o formato dos registros legados.
 3. Em cliente MCP Events autenticado, confirme que o catálogo anuncia somente `message.activity`. Selecione mais de uma conversa e filtre uma mensagem sintética por direção e conteúdo. Confirme a entrega assinada com `name: "message.activity"` e compare o tipo, a direção e o ID no receptor controlado. O aplicativo deve fornecer seu callback sem solicitar URL de rotina ao usuário. Confira renovação, cancelamento e as operações compatíveis para uma assinatura nativa legada vigente.
 4. Em caso de rollback, mantenha a migration aplicada. A revisão anterior do Worker ignora as assinaturas de `message.activity` no ingresso porque `conversation_id` fica vazio. Notificações desse evento já selecionadas seguem a política normal de entrega.
+
+### Corte do contrato de webhook e alinhamento nativo da #85
+
+1. Antes da publicação, ajuste rotinas que decidem por `name` para aceitar `message.activity` e escolher a direção por `type` ou `data.direction`. Durante a transição, aceite também os nomes anteriores em reentregas, que preservam os bytes já preparados.
+2. Preserve as assinaturas e credenciais existentes. Após o corte, novas notificações usam o novo nome. Em receptor controlado, confira ambas as direções em uma assinatura preexistente e depois renove com o mesmo filtro. A omissão de `filter.events` e a seleção das duas direções reencontram o mesmo ID.
+3. Atualize a descoberta do aplicativo. Confira `connectionId` no novo cadastro nativo, a renovação de uma assinatura implícita vigente com os argumentos originais e a vigência sem expiração com `refreshBefore: null`. Compare texto e metadados com o webhook e confira que corpos serializados acima de 256 KiB registram falha sem chamar o destino. Encerre a assinatura de teste.
+
+A #85 reutiliza o schema da migration `0019_message_activity.sql`. Execute migrations remotas e publicação somente na etapa de release autorizada.

@@ -26,7 +26,7 @@ export const managedWebhookFilterSchema = z.strictObject({
   connectionId: z.uuid(), ...messageFilterFields, events: optionalActivityEventsSchema,
 });
 const activityFilterSchema = z.strictObject({
-  connectionId: z.uuid().optional().describe('Omit to fix the current default connection on first subscription.'),
+  connectionId: z.uuid().describe('The WaPilot connection ID owned by the subscriber.').optional(),
   ...messageFilterFields,
 });
 const storedActivitySchema = activityFilterSchema.extend({
@@ -43,7 +43,8 @@ const surrogatePair = String.raw`[\uD800-\uDBFF][\uDC00-\uDFFF]`;
 const codePoint = String.raw`(?:${surrogatePair}|(?!${surrogatePair})[\s\S])`;
 const trimmedKeywordPattern = String.raw`^\s*(?=\S)${codePoint}{0,99}(?=\S)${codePoint}\s*$`;
 
-export const messageActivityArgumentsJsonSchema = z.toJSONSchema(messageActivityArgumentsSchema, {
+// Discovery describes new subscriptions. Earlier subscriptions may still use their original arguments.
+export const messageActivityArgumentsJsonSchema = z.toJSONSchema(messageActivityArgumentsSchema.required({ connectionId: true }), {
   io: 'input',
   override({ zodSchema, jsonSchema }) {
     if (zodSchema !== keyword) return;

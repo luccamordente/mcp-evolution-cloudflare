@@ -1,5 +1,7 @@
 # Standard Webhooks for managed subscriptions
 
+The [`message.activity` plan](MANAGED-WEBHOOK-MESSAGE-ACTIVITY.md) supersedes this plan's webhook naming and direction rules and the native connection, payload, and lifetime decisions below.
+
 Update outbound callbacks created by `manage_webhook_subscription` to support the [Standard Webhooks v1.0.0 specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md). The first release also restores inbound group delivery and adds own-message delivery to this tool. Preserve the OAuth and connection checks and the exact conversation filter. Bidirectional native MCP Events is a separate follow-up.
 
 ## Tool and receiver contract

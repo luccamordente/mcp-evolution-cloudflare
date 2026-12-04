@@ -2,6 +2,8 @@
 
 A ferramenta `manage_webhook_subscription` é a referência de API do WaPilot para assinaturas de mensagens. A mudança no webhook limita-se ao nome do evento e à escolha das direções acompanhadas.
 
+A [spec #85](https://github.com/luccamordente/mcp-evolution-cloudflare/issues/85) prevalece sobre a #84 quanto à conexão, ao conteúdo e à vigência de `message.activity` no MCP Events. O [contrato público](../TOOLS.md#assinaturas-mcp-events) e as [instruções de corte](../DEPLOY.md#corte-do-contrato-de-webhook-e-alinhamento-nativo-da-85) descrevem a transição.
+
 ## Webhook
 
 - O callback passará a usar `name: "message.activity"` nas duas direções. O receptor continuará recebendo o tipo concreto da ocorrência em `type`, a direção em `data.direction`, o texto ou a legenda integral em `data.text` e os metadados disponíveis.

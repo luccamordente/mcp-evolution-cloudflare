@@ -317,22 +317,24 @@ it('shows subscription details and delivery results for the selected connection'
     eventName: 'message.activity',
     conversationIds: ['120000000000000002@g.us', '5511888888888'],
   };
-  const all = { ...activity, id: 'sub_' + 'd'.repeat(64), conversationIds: 'all' };
+  const all = { ...activity, id: 'sub_' + 'd'.repeat(64), appName: 'Fixture all sent messages', conversationIds: 'all' };
   const subscriptionPath = '/connections/api/connections/one/subscriptions';
   let stopped = false;
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     switch (String(input)) {
       case '/connections/data': return Response.json({ connections: [connected, next] });
       case '/connections/authorizations': return Response.json({ authorizations: [] });
-      case subscriptionPath: return Response.json({ subscriptions: stopped ? [filtered, activity, all] : [item, filtered, activity, all] });
+      case subscriptionPath: return Response.json({ subscriptions: stopped ? [item, filtered, activity] : [item, filtered, activity, all] });
       case subscriptionPath + '?recent=1':
-        return Response.json({ subscriptions: [{ ...item, state: 'cancelled', endedAt: new Date().toISOString() }] });
+        return Response.json({ subscriptions: stopped ? [{ ...all, state: 'cancelled', endedAt: new Date().toISOString() }] : [] });
       case '/connections/api/connections/two/subscriptions': return Response.json({ subscriptions: [] });
-      case subscriptionPath + '/' + item.id:
+      case subscriptionPath + '/' + all.id:
         if (init?.method === 'DELETE') {
           stopped = true;
           return Response.json({ ok: true });
         }
+        return Response.json({ subscription: all, deliveries: [] });
+      case subscriptionPath + '/' + item.id:
         return Response.json({ subscription: item, deliveries: [{
           state: 'failed', result: 'http_410', attempts: 1, messageId: 'message-fixture', receivedAt: item.activatedAt,
         }] });
@@ -363,7 +365,6 @@ it('shows subscription details and delivery results for the selected connection'
     expect(allRow.querySelector('.subscription-meta')?.textContent).toBe('Todas as conversas individuais e grupos');
     const allTrigger = Array.from(allRow.querySelectorAll('dt')).find(term => term.textContent === 'Gatilho');
     expect(allTrigger?.nextElementSibling?.textContent).toBe('Nova mensagem enviada');
-    expect(allRow.querySelector('[data-stop-subscription]')).not.toBeNull();
     expect(filteredRow.querySelector('.subscription-status.is-warning')?.textContent).toBe('Autorização não verificada');
     expect(filteredRow.querySelector('.subscription-timing')?.textContent).toBe('Sem expiração');
     expect(fetcher.mock.calls.some(([path]) => path === subscriptionPath + '/' + item.id)).toBe(false);
@@ -388,15 +389,20 @@ it('shows subscription details and delivery results for the selected connection'
 
     const dialog = section.querySelector('dialog')!;
     dialog.showModal = vi.fn();
-    row.querySelector<HTMLButtonElement>('[data-stop-subscription]')!.click();
+    allRow.querySelector('summary')!.click();
+    await vi.waitFor(() => expect(allRow.textContent).toContain('Nenhuma entrega registrada nas últimas 24 horas.'));
+    allRow.querySelector<HTMLButtonElement>('[data-stop-subscription]')!.click();
     expect(dialog.showModal).toHaveBeenCalledOnce();
-    expect(dialog.querySelector('p')?.textContent).toContain(item.appName);
+    expect(dialog.querySelector('p')?.textContent).toContain(all.appName);
     dialog.returnValue = 'stop';
     dialog.dispatchEvent(new dom.window.Event('close'));
     const recent = section.querySelector<HTMLDetailsElement>('#subscription-recent')!;
     await vi.waitFor(() => expect(recent.querySelector('.subscription-status')?.textContent).toBe('Encerrada'));
     expect(recent.open).toBe(true);
+    expect(recent.querySelector('.subscription-name')?.textContent).toBe(all.appName);
     expect(recent.querySelector('[data-stop-subscription]')).toBeNull();
+    expect(fetcher).toHaveBeenCalledWith(subscriptionPath + '/' + all.id, expect.objectContaining({ method: 'DELETE' }));
+    expect(section.querySelector('#subscription-current')?.textContent).not.toContain(all.appName);
 
     document.querySelector<HTMLButtonElement>('[data-select="two"]')!.click();
     await vi.waitFor(() => expect(section.textContent).toContain('Nenhuma assinatura vigente nesta conexão.'));

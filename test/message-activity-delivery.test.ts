@@ -125,6 +125,38 @@ it('renews all-conversation subscriptions with the same identity when sent is ex
     .toBe(firstFallback.body.result.structuredContent.data.subscriptionId);
 });
 
+it('starts fallback coverage when the subscription is activated and keeps it across an active renewal', async () => {
+  const owner = await fixture.issue({ email: 'all-activation@example.test' });
+  const connectionId = owner.connections[0];
+  const hook = await fixture.webhook(connectionId);
+  const url = 'https://' + routineHost + '/automations/webhook/all-activation';
+  const subscribe = () => fixture.rpc(owner.accessToken, 'tools/call', {
+    name: tool, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: 'all' } },
+  }, { 'Mcp-Name': tool });
+
+  // A delayed observation may have occurred after the application clock was sampled
+  // but before storage made the subscription active.
+  const beforeActivation = Date.now() - 1;
+  await fixture.clock(beforeActivation - 1_000);
+  try {
+    const created = await subscribe();
+    expect(created.body.result.structuredContent.data.subscriptionId).toMatch(/^sub_/);
+    const duringCoverage = Date.now();
+    await fixture.clock(duringCoverage + 1_000);
+    const renewed = await subscribe();
+    expect(renewed.body.result.structuredContent.data.subscriptionId)
+      .toBe(created.body.result.structuredContent.data.subscriptionId);
+
+    await emit(hook, 'before-fallback-activation', { fromMe: true, at: beforeActivation });
+    await emit(hook, 'before-fallback-renewal', { fromMe: true, at: duringCoverage });
+    await drain();
+
+    expect(eventsAt(url).map(event => event.data.messageId)).toEqual(['before-fallback-renewal']);
+  } finally {
+    await fixture.clock();
+  }
+});
+
 it('delivers only new outgoing individual and group messages that match the content filters', async () => {
   const owner = await fixture.issue();
   const other = await fixture.issue({ email: 'all-coverage-other@example.test' });
@@ -412,6 +444,7 @@ it('advertises the same message filters in both catalogs', async () => {
     then: { properties: { events: { const: ['message.sent'] } } },
   });
   expect(native.properties.events.description).toMatch(/"all".*omit events.*message.sent.*both directions/);
+  expect(native.properties.events.description).toMatch(/bearer-only webhooks monitor incoming messages for a conversation list/);
   const conversations = new RegExp(conversationList.items.pattern);
   const mentions = new RegExp(native.properties.mentions.items.pattern);
   expect(conversations.test(' 1234@g.us ')).toBe(true);

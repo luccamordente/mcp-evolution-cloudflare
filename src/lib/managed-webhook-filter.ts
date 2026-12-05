@@ -34,7 +34,7 @@ const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
 const optionalActivityEventsSchema = activityEventsSchema.optional().meta({
   uniqueItems: true,
-  description: 'With conversationIds "all", omit events or specify only message.sent. With a list of conversations, omit events to monitor both directions.',
+  description: 'With conversationIds "all", omit events or specify only message.sent. With a conversation list, omitting events monitors both directions in MCP Events and managed webhooks. Older bearer-only webhooks monitor incoming messages for a conversation list when events is omitted or includes both directions.',
 });
 const webhookFilterFields = z.strictObject({
   connectionId: z.uuid().describe('The WaPilot connection ID owned by the subscriber.'),
@@ -52,15 +52,17 @@ const invalidActivityDirection = {
   message: 'WaPilot monitors only message.sent when conversationIds is "all".',
 };
 
-export const managedWebhookFilterSchema = webhookFilterFields.refine(validActivityDirection, invalidActivityDirection).meta({
+const allConversationDirectionSchema = {
   allOf: [{
     if: { properties: { conversationIds: { const: 'all' } } },
     then: { properties: { events: { const: ['message.sent'] } } },
   }],
-});
+};
+export const managedWebhookFilterSchema = webhookFilterFields.refine(validActivityDirection, invalidActivityDirection)
+  .meta(allConversationDirectionSchema);
 export const effectiveWebhookFilterSchema = webhookFilterFields.extend({
   events: activityEventsSchema.meta({ uniqueItems: true }),
-}).refine(validActivityDirection, invalidActivityDirection);
+}).refine(validActivityDirection, invalidActivityDirection).meta(allConversationDirectionSchema);
 export const messageActivityArgumentsSchema = webhookFilterFields.partial({ connectionId: true })
   .refine(validActivityDirection, invalidActivityDirection);
 const storedActivitySchema = webhookFilterFields.partial({ connectionId: true }).extend({

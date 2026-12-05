@@ -81,6 +81,10 @@ it('advertises both successful result shapes and preserves the structured and te
           subscriptionId: { type: 'string' },
           filter: {
             required: ['connectionId', 'conversationIds', 'events'],
+            allOf: [{
+              if: { properties: { conversationIds: { const: 'all' } } },
+              then: { properties: { events: { const: ['message.sent'] } } },
+            }],
             properties: {
               connectionId: { type: 'string', format: 'uuid' },
               conversationIds: { anyOf: [{ type: 'array' }, { type: 'string', const: 'all' }] },

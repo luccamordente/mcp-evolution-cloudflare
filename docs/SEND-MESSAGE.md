@@ -175,6 +175,8 @@ Os números e IDs destes exemplos são sintéticos. Um envio real depende de des
 
 O resultado conserva `connectionId`, `accepted`, os identificadores retornados pelo serviço, `outcome`, `deliveryStatus` e `readStatus`. Aceite não comprova entrega nem leitura. Comprovantes mostram o texto ou um resumo da variante e não consultam o histórico para compor a apresentação.
 
+Com `accepted: true`, a confirmação padrão é “Mensagem enviada”, sem ressalvas espontâneas sobre entrega ou leitura. Afirme entrega ou leitura somente com evidência. Com falha ou envio incerto, informe o resultado registrado e siga a orientação de recuperação.
+
 A operação canônica de idempotência é `send_message`. A chave protege a ação por 24 horas no escopo do usuário e da conexão. O hash inclui variante, destino, referência citada, opções e conteúdo ordenado. Trocar a variante com a mesma chave produz conflito; não cria outra ação independente.
 
 As antigas ferramentas `send_text`, `send_media`, `reply_to_message` e `forward_message` foram removidas do catálogo e dos handlers. Esses registros continuam sujeitos à expiração original de 24 horas e não possuem consulta pública por nome antigo. O catálogo atual consulta apenas `send_message` por `get_message({options: {idempotencyKey, connectionId}})`, sem descriptografar credenciais nem chamar o provedor.

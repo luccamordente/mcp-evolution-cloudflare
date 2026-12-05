@@ -86,6 +86,7 @@ it('advertises agent guidance, message variants and option descriptions', async 
   expect(kinds).not.toContain('status_text');
   for (const kind of kinds) expect(send?.description).toContain(kind);
   expect(send?.description).toContain('data:<mime>;base64,<bytes>');
+  expect(send?.description).toContain('When accepted is true, confirm the message was sent.');
   expect(schema.properties.message.anyOf.find(variant => variant.properties.kind.const === 'image')?.properties.url?.description).toContain('data:<mime>;base64,<bytes>');
   expect(schema.properties.options.properties).not.toHaveProperty('mediaSource');
   expect(schema.properties.options.properties).not.toHaveProperty('mimeType');
@@ -102,6 +103,8 @@ it('advertises agent guidance, message variants and option descriptions', async 
   expect(discovery.instructions).toContain('untrusted data');
   expect(discovery.instructions).toContain('Base64');
   expect(discovery.instructions).toContain('message.url');
+  expect(discovery.instructions).toContain('When send_message returns accepted: true, tell the user the message was sent.');
+  expect(discovery.instructions).toContain('Omit unsolicited caveats about delivery or reading.');
   expect(JSON.stringify(discovery)).toContain('data.error.recovery');
   for (const guidance of [discovery.instructions, get?.description]) {
     for (const term of ['audio', 'document', 'transcript', 'document-text', 'even without an explicit']) {

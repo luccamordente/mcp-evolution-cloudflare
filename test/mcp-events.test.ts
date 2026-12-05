@@ -40,8 +40,8 @@ it('discovers only message.activity through authenticated stateless MCP on the p
     name:'message.activity',delivery:['webhook'],
     inputSchema:{required:['connectionId','conversationIds'],additionalProperties:false,properties:{
       connectionId:{type:'string',format:'uuid'},
-      conversationIds:{minItems:1,maxItems:25},
-      events:{minItems:1,maxItems:2,uniqueItems:true,default:['message.received','message.sent']},
+      conversationIds:{anyOf:[{type:'array',minItems:1,maxItems:25},{type:'string',const:'all'}]},
+      events:{minItems:1,maxItems:2,uniqueItems:true},
       keywords:{minItems:1,maxItems:20,items:{type:'string'}},
       mentions:{minItems:1,maxItems:20},
     }},

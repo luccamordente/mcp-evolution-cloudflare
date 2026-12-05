@@ -12,7 +12,7 @@ const tool = 'manage_webhook_subscription';
 type Callback = { url: string; body: string; headers: Record<string, string> };
 type ActivityArguments = {
   connectionId: string;
-  conversationIds: string[];
+  conversationIds: string[] | 'all';
   keywords?: string[];
   mentions?: string[];
   events?: ('message.received' | 'message.sent')[];
@@ -101,6 +101,208 @@ async function drain() {
 function eventsAt(url: string) {
   return callbacks.filter(callback => callback.url === url).map(callback => JSON.parse(callback.body));
 }
+
+it('renews all-conversation subscriptions with the same identity when sent is explicit or omitted', async () => {
+  const owner = await fixture.issue({ email: 'all-renewal@example.test' });
+  const filter = { connectionId: owner.connections[0], conversationIds: 'all' as const };
+  const native = subscription('all-renewal', filter);
+  const fallbackUrl = 'https://' + routineHost + '/automations/webhook/all-renewal';
+  const fallback = (filter: ActivityArguments) => fixture.rpc(owner.accessToken, 'tools/call', {
+    name: tool, arguments: { operation: 'subscribe', url: fallbackUrl, filter },
+  }, { 'Mcp-Name': tool });
+  const firstNative = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
+  expect(firstNative.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  const firstFallback = await fallback(filter);
+  expect(firstFallback.body).toMatchObject({ result: { structuredContent: { data: {
+    subscriptionId: expect.stringMatching(/^sub_/),
+    filter: { ...filter, events: ['message.sent'] },
+  } } } });
+  const explicit: ActivityArguments = { ...filter, events: ['message.sent'] };
+  const renewedNative = await fixture.rpc(owner.accessToken, 'events/subscribe', { ...native, arguments: explicit });
+  expect(renewedNative.body.result.id).toBe(firstNative.body.result.id);
+  const renewedFallback = await fallback(explicit);
+  expect(renewedFallback.body.result.structuredContent.data.subscriptionId)
+    .toBe(firstFallback.body.result.structuredContent.data.subscriptionId);
+});
+
+it('starts fallback coverage when the subscription is activated and keeps it across an active renewal', async () => {
+  const owner = await fixture.issue({ email: 'all-activation@example.test' });
+  const connectionId = owner.connections[0];
+  const hook = await fixture.webhook(connectionId);
+  const url = 'https://' + routineHost + '/automations/webhook/all-activation';
+  const subscribe = () => fixture.rpc(owner.accessToken, 'tools/call', {
+    name: tool, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: 'all' } },
+  }, { 'Mcp-Name': tool });
+
+  // A delayed observation may have occurred after the application clock was sampled
+  // but before storage made the subscription active.
+  const beforeActivation = Date.now() - 1;
+  await fixture.clock(beforeActivation - 1_000);
+  try {
+    const created = await subscribe();
+    expect(created.body.result.structuredContent.data.subscriptionId).toMatch(/^sub_/);
+    const duringCoverage = Date.now();
+    await fixture.clock(duringCoverage + 1_000);
+    const renewed = await subscribe();
+    expect(renewed.body.result.structuredContent.data.subscriptionId)
+      .toBe(created.body.result.structuredContent.data.subscriptionId);
+
+    await emit(hook, 'before-fallback-activation', { fromMe: true, at: beforeActivation });
+    await emit(hook, 'before-fallback-renewal', { fromMe: true, at: duringCoverage });
+    await drain();
+
+    expect(eventsAt(url).map(event => event.data.messageId)).toEqual(['before-fallback-renewal']);
+  } finally {
+    await fixture.clock();
+  }
+});
+
+it('delivers only new outgoing individual and group messages that match the content filters', async () => {
+  const owner = await fixture.issue();
+  const other = await fixture.issue({ email: 'all-coverage-other@example.test' });
+  const [connectionId, secondConnectionId] = owner.connections;
+  const hook = await fixture.webhook(connectionId);
+  const filter = { connectionId, conversationIds: 'all' as const, keywords: ['invoice'], mentions: [mentionedPhone] };
+  const native = subscription('all-coverage', filter);
+  const fallbackUrl = 'https://' + routineHost + '/automations/webhook/all-coverage';
+  const nativeResult = await fixture.rpc(owner.accessToken, 'events/subscribe', native);
+  expect(nativeResult.body).toMatchObject({ result: { id: expect.stringMatching(/^sub_/) } });
+  const fallback = await fixture.rpc(owner.accessToken, 'tools/call', {
+    name: tool, arguments: { operation: 'subscribe', url: fallbackUrl, filter },
+  }, { 'Mcp-Name': tool });
+  expect(fallback.body).toMatchObject({ result: { structuredContent: { data: {
+    filter: { ...filter, events: ['message.sent'] },
+  } } } });
+
+  const outgoing = { fromMe: true, text: 'Invoice 42', mentions: [mentionedPhone + ':2@s.whatsapp.net'] };
+  const eligible = [
+    { id: 'new-number', chat: phone },
+    { id: 'phone-jid', chat: phone + ':3@s.whatsapp.net' },
+    { id: 'lid', chat: directChat },
+    { id: 'group', chat: group },
+  ];
+  for (const { id, chat } of eligible) {
+    await emit(hook, id, { ...outgoing, chat, ...(id === 'lid' && { event: 'SendMessage' }) });
+  }
+  for (const chat of ['status@broadcast', '12345@broadcast', '12345@newsletter', '12345@lid.invalid', '12345@g.us\n', 'all']) {
+    await emit(hook, 'excluded-' + chat.trim(), { ...outgoing, chat, recipientAlt: phone + '@s.whatsapp.net' });
+  }
+  await emit(hook, 'incoming', { ...outgoing, fromMe: false });
+  await emit(hook, 'old', { ...outgoing, at: Date.now() - 60_000 });
+  await emit(hook, 'wrong-keyword', { ...outgoing, text: 'receipt' });
+  await emit(hook, 'typed-mention', { ...outgoing, text: 'Invoice @' + mentionedPhone, mentions: undefined });
+  await emit(await fixture.webhook(secondConnectionId), 'other-owned-connection', outgoing);
+  await emit(await fixture.webhook(other.connections[0]), 'foreign-connection', outgoing);
+  await drain();
+
+  const nativeEvents = eventsAt(native.delivery.url);
+  const fallbackEvents = eventsAt(fallbackUrl);
+  const expectedIds = eligible.map(({ id }) => id).sort();
+  expect(nativeEvents.map(event => event.data.messageId).sort()).toEqual(expectedIds);
+  expect(fallbackEvents.map(event => event.data.messageId).sort()).toEqual(expectedIds);
+  for (const { id, chat } of eligible) {
+    const event = nativeEvents.find(event => event.data.messageId === id);
+    expect(event).toMatchObject({
+      name: 'message.activity',
+      data: { connectionId, conversationId: chat, direction: 'outbound', event: 'message.sent', text: outgoing.text },
+    });
+    const { event: type, ...data } = event.data;
+    expect(fallbackEvents.find(event => event.data.messageId === id)).toEqual({
+      name: event.name, type, data, eventId: event.eventId, timestamp: event.timestamp, cursor: null,
+    });
+  }
+});
+
+it.each(['MCP Events', 'managed webhook'])('keeps overlapping %s subscriptions independent at the same URL', async mode => {
+  const owner = await fixture.issue();
+  const connectionId = owner.connections[1];
+  const filter = { connectionId, conversationIds: 'all' as const };
+  const native = subscription('all-overlap', filter);
+  const isNative = mode === 'MCP Events';
+  const url = isNative ? native.delivery.url : 'https://' + routineHost + '/automations/webhook/all-overlap';
+  async function register(filter: ActivityArguments) {
+    if (isNative) {
+      const { body } = await fixture.rpc(owner.accessToken, 'events/subscribe', { ...native, arguments: filter });
+      return body.result?.id as string | undefined;
+    }
+    const { body } = await fixture.rpc(owner.accessToken, 'tools/call', {
+      name: tool, arguments: { operation: 'subscribe', url, filter },
+    }, { 'Mcp-Name': tool });
+    return body.result?.structuredContent?.data.subscriptionId as string | undefined;
+  }
+  const allId = await register(filter);
+  const listId = await register({ connectionId, conversationIds: [group] });
+  expect(allId).toMatch(/^sub_/);
+  expect(listId).toMatch(/^sub_/);
+  expect(allId).not.toBe(listId);
+
+  const hook = await fixture.webhook(connectionId);
+  const sharedId = 'shared-send-' + mode;
+  await emit(hook, sharedId, { fromMe: true, event: 'SendMessage' });
+  await emit(hook, sharedId, { fromMe: true });
+  await drain();
+  const shared = callbacks.filter(callback => callback.url === url);
+  expect(shared.map(callback => new Headers(callback.headers).get('X-MCP-Subscription-Id')).sort())
+    .toEqual([allId, listId].sort());
+  const sharedEvents = eventsAt(url);
+  expect(sharedEvents.map(event => event.data.messageId)).toEqual([sharedId, sharedId]);
+  expect(sharedEvents[0].eventId).toBe(sharedEvents[1].eventId);
+
+  const panelPath = '/connections/api/connections/' + connectionId + '/subscriptions';
+  expect(await (await fixture.fetch(panelPath + '/' + allId)).json()).toMatchObject({
+    subscription: { id: allId, state: 'active', conversationIds: 'all' },
+  });
+  expect((await fixture.fetch(panelPath + '/' + allId, { method: 'DELETE' })).status).toBe(200);
+  expect(await register({ ...filter, events: ['message.sent'] })).toBeUndefined();
+  expect(await (await fixture.fetch(panelPath + '/' + allId)).json()).toMatchObject({
+    subscription: { id: allId, conversationIds: 'all', state: 'cancelled' },
+  });
+
+  const nextId = 'after-stop-' + mode;
+  await emit(hook, nextId, { fromMe: true });
+  await drain();
+  const afterStop = callbacks.filter(callback => callback.url === url).slice(2);
+  expect(afterStop.map(callback => [new Headers(callback.headers).get('X-MCP-Subscription-Id'), JSON.parse(callback.body).data.messageId]))
+    .toEqual([[listId, nextId]]);
+  expect((await fixture.fetch(panelPath + '/' + listId, { method: 'DELETE' })).status).toBe(200);
+});
+
+it('rechecks authorization and expiry on pending all-conversation deliveries', async () => {
+  const email = 'all-lifecycle@example.test';
+  const owner = await fixture.issue({ email });
+  const revokedOwner = await fixture.issue({ email, clientId: owner.clientId });
+  const connectionId = owner.connections[0];
+  const filter = { connectionId, conversationIds: 'all' as const };
+  const native = subscription('all-expired', filter);
+  const fallbackUrl = 'https://' + routineHost + '/automations/webhook/all-revoked';
+  const start = Date.now() + 1_000;
+  try {
+    await fixture.clock(start);
+    const registered = await fixture.rpc(owner.accessToken, 'events/subscribe', { ...native, ttlMs: 60_000 });
+    expect(registered.body.result).toMatchObject({ id: expect.stringMatching(/^sub_/) });
+    const fallback = await fixture.rpc(revokedOwner.accessToken, 'tools/call', {
+      name: tool, arguments: { operation: 'subscribe', url: fallbackUrl, filter },
+    }, { 'Mcp-Name': tool });
+    expect(fallback.body.result.structuredContent.data.subscriptionId).toMatch(/^sub_/);
+    const hook = await fixture.webhook(connectionId);
+    await emit(hook, 'all-awaiting-delivery', { fromMe: true, at: start });
+    expect(fixture.published).toHaveLength(2);
+
+    await fixture.clock(start + 60_001);
+    const revoked = await fixture.fetch('/fixture/revoke?' + new URLSearchParams({
+      grantId: revokedOwner.grantId, providerUserId: encodeURIComponent(email),
+    }));
+    expect(revoked.status).toBe(200);
+    await drain();
+    expect(eventsAt(native.delivery.url)).toEqual([]);
+    expect(eventsAt(fallbackUrl)).toEqual([]);
+
+    await emit(hook, 'all-after-lifecycle', { fromMe: true, at: start + 60_001 });
+    expect(fixture.published).toEqual([]);
+  } finally {
+    await fixture.clock();
+  }
+});
 
 it('delivers the same full text and metadata as the webhook across groups and direct chats', async () => {
   const owner = await fixture.issue({ email: 'activity-parity@example.test' });
@@ -223,7 +425,9 @@ it('advertises the same message filters in both catalogs', async () => {
   const owner = await fixture.issue();
   const tools = await fixture.rpc(owner.accessToken, 'tools/list');
   const events = await fixture.rpc(owner.accessToken, 'events/list');
-  const { inputSchema } = tools.body.result.tools.find((entry: { name: string }) => entry.name === tool);
+  const { inputSchema, description } = tools.body.result.tools.find((entry: { name: string }) => entry.name === tool);
+  expect(description).toMatch(/"all".*message.sent/);
+  expect(events.body.result.events[0].description).toMatch(/"all".*message.sent/);
   const subscribe = (inputSchema.oneOf ?? inputSchema.anyOf).find(
     (entry: { properties: { operation: { const: string } } }) => entry.properties.operation.const === 'subscribe',
   );
@@ -233,11 +437,49 @@ it('advertises the same message filters in both catalogs', async () => {
   expect(pattern.test(' ' + '🌱'.repeat(100) + ' ')).toBe(true);
   expect(pattern.test('🌱'.repeat(101))).toBe(false);
   expect(pattern.test('   ')).toBe(false);
-  const conversations = new RegExp(native.properties.conversationIds.items.pattern);
+  const [conversationList, all] = native.properties.conversationIds.anyOf;
+  expect(all).toMatchObject({ type: 'string', const: 'all' });
+  expect(native.allOf).toContainEqual({
+    if: { properties: { conversationIds: { const: 'all' } } },
+    then: { properties: { events: { const: ['message.sent'] } } },
+  });
+  expect(native.properties.events.description).toMatch(/"all".*omit events.*message.sent.*both directions/);
+  expect(native.properties.events.description).toMatch(/bearer-only webhooks monitor incoming messages for a conversation list/);
+  const conversations = new RegExp(conversationList.items.pattern);
   const mentions = new RegExp(native.properties.mentions.items.pattern);
   expect(conversations.test(' 1234@g.us ')).toBe(true);
   expect(mentions.test(' ' + '1'.repeat(200) + ' ')).toBe(true);
   expect(mentions.test('1'.repeat(201))).toBe(false);
+});
+
+it('rejects incompatible directions and requires an explicit owned connection for all', async () => {
+  const owner = await fixture.issue();
+  const foreign = await fixture.issue({ email: 'all-registration-other@example.test' });
+  const readless = await fixture.issue({ scope: 'mcp:write' });
+  const filter = { connectionId: owner.connections[0], conversationIds: 'all' as const };
+  const native = subscription('all-invalid', filter);
+  const fallbackUrl = 'https://' + routineHost + '/automations/webhook/all-invalid';
+  for (const invalid of [
+    { ...filter, events: ['message.received'] },
+    { ...filter, events: ['message.sent', 'message.received'] },
+    { ...filter, events: [] },
+    { ...filter, events: ['message.sent', 'message.sent'] },
+    { ...filter, events: ['message.send'] },
+    { ...filter, conversationIds: ['all', phone] },
+    { ...filter, connectionId: undefined },
+    { ...filter, connectionId: foreign.connections[0] },
+  ]) {
+    const nativeResult = await fixture.rpc(owner.accessToken, 'events/subscribe', { ...native, arguments: invalid });
+    expect(nativeResult.body.error).toMatchObject({ code: -32602 });
+    const fallback = await fixture.rpc(owner.accessToken, 'tools/call', {
+      name: tool, arguments: { operation: 'subscribe', url: fallbackUrl, filter: invalid },
+    }, { 'Mcp-Name': tool });
+    expect(fallback.body.result.isError).toBe(true);
+  }
+  const blocked = await fixture.rpc(readless.accessToken, 'events/subscribe', native);
+  expect(blocked.body.error).toMatchObject({ code: -32003 });
+  const catalog = await fixture.rpc(readless.accessToken, 'tools/list');
+  expect(catalog.body.result.tools).not.toContainEqual(expect.objectContaining({ name: tool }));
 });
 
 it('delivers exactly 256 KiB and records an oversized native notification without sending it', async () => {

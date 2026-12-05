@@ -21,8 +21,8 @@ type Cursor = { time: number; id: string };
 type Scope = { userId: string; connectionId: string };
 type SubscriptionDelivery =
   | { deliveryKind: 'signed'; callbackUrl: string; conversationId: string | null }
-  | { deliveryKind: 'signed'; callbackUrl: string; conversationIds: string[] }
-  | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null; conversationIds: string[] };
+  | { deliveryKind: 'signed'; callbackUrl: string; conversationIds: string[] | 'all' }
+  | { deliveryKind: 'webhook'; destination: { label: string; hostname: string } | null; conversationIds: string[] | 'all' };
 type SubscriptionRecord = EventPrincipal & {
   id: string;
   connectionId: string;

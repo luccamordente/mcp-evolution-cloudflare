@@ -4,6 +4,7 @@ import { sha256 } from './db';
 const phoneOrLidPattern = String.raw`\d+(?:(?::\d+)?@(?:s\.whatsapp\.net|lid))?`;
 const phoneOrLid = new RegExp(`^${phoneOrLidPattern}$`);
 const conversationIdPattern = String.raw`(?:${phoneOrLidPattern}|\d+(?:-\d+)?@g\.us)`;
+const conversationIdRegex = new RegExp(`^${conversationIdPattern}$`);
 const trimmedId = (pattern: string) => z.string().trim().regex(new RegExp(String.raw`^\s*(?=\S{1,200}\s*$)${pattern}\s*$`));
 
 // Count a surrogate pair once even in clients that compile JSON Schema patterns without the u flag.
@@ -13,8 +14,8 @@ const keywordPattern = new RegExp(String.raw`^\s*(?=\S)${codePoint}{0,99}(?=\S)$
 const keyword = z.string().trim().regex(keywordPattern);
 
 const messageFilterFields = {
-  conversationIds: z.array(trimmedId(conversationIdPattern)).min(1).max(25)
-    .describe('Exact conversation IDs on this connection. Include at least one direct chat or group.'),
+  conversationIds: z.union([z.array(trimmedId(conversationIdPattern)).min(1).max(25), z.literal('all')])
+    .describe('Choose 1 to 25 exact conversation IDs or use "all" for sent messages in all individual chats and groups on this connection.'),
   keywords: z.array(keyword).min(1).max(20).optional()
     .describe('Match any of these literal phrases in the full text or caption, ignoring case. Each phrase can contain up to 100 Unicode characters.'),
   mentions: z.array(trimmedId(phoneOrLidPattern)).min(1).max(20).optional()
@@ -32,23 +33,43 @@ export function effectiveWebhookEvents(events: MessageActivityEvent[], managed: 
 const activityEventsSchema = z.array(z.enum(messageActivityEvents)).min(1).max(2)
   .refine(events => new Set(events).size === events.length, 'WaPilot requires distinct message events.');
 const optionalActivityEventsSchema = activityEventsSchema.optional().meta({
-  uniqueItems: true, default: [...messageActivityEvents],
-  description: 'Choose which message events to monitor. Omit to monitor both received and sent messages.',
+  uniqueItems: true,
+  description: 'With conversationIds "all", omit events or specify only message.sent. With a conversation list, omitting events monitors both directions in MCP Events and managed webhooks. Older bearer-only webhooks monitor incoming messages for a conversation list when events is omitted or includes both directions.',
 });
-export const managedWebhookFilterSchema = z.strictObject({
+const webhookFilterFields = z.strictObject({
   connectionId: z.uuid().describe('The WaPilot connection ID owned by the subscriber.'),
   ...messageFilterFields,
   events: optionalActivityEventsSchema,
 });
-export const effectiveWebhookFilterSchema = managedWebhookFilterSchema.extend({
+
+function validActivityDirection(filter: { conversationIds: string[] | 'all'; events?: MessageActivityEvent[] }) {
+  return filter.conversationIds !== 'all' || filter.events === undefined
+    || (filter.events.length === 1 && filter.events[0] === 'message.sent');
+}
+
+const invalidActivityDirection = {
+  path: ['events'],
+  message: 'WaPilot monitors only message.sent when conversationIds is "all".',
+};
+
+const allConversationDirectionSchema = {
+  allOf: [{
+    if: { properties: { conversationIds: { const: 'all' } } },
+    then: { properties: { events: { const: ['message.sent'] } } },
+  }],
+};
+export const managedWebhookFilterSchema = webhookFilterFields.refine(validActivityDirection, invalidActivityDirection)
+  .meta(allConversationDirectionSchema);
+export const effectiveWebhookFilterSchema = webhookFilterFields.extend({
   events: activityEventsSchema.meta({ uniqueItems: true }),
-});
-export const messageActivityArgumentsSchema = managedWebhookFilterSchema.partial({ connectionId: true });
-const storedActivitySchema = messageActivityArgumentsSchema.extend({
+}).refine(validActivityDirection, invalidActivityDirection).meta(allConversationDirectionSchema);
+export const messageActivityArgumentsSchema = webhookFilterFields.partial({ connectionId: true })
+  .refine(validActivityDirection, invalidActivityDirection);
+const storedActivitySchema = webhookFilterFields.partial({ connectionId: true }).extend({
   // The input cap applies before Unicode normalization, which can expand a phrase.
   keywords: z.array(z.string().min(1)).min(1).max(20).optional(),
   events: activityEventsSchema,
-});
+}).refine(validActivityDirection, invalidActivityDirection);
 
 // Discovery describes new subscriptions. Earlier subscriptions may still use their original arguments.
 export const messageActivityArgumentsJsonSchema = z.toJSONSchema(managedWebhookFilterSchema, { io: 'input' });
@@ -75,17 +96,22 @@ const sortedUnique = (values: string[]) => [...new Set(values)].sort();
 
 function canonicalMessageFilters(filter: MessageFilters, normalizeKeyword: (value: string) => string): MessageFilters {
   return {
-    conversationIds: sortedUnique(filter.conversationIds.map(canonicalWebhookConversation)),
+    conversationIds: filter.conversationIds === 'all' ? 'all' : sortedUnique(filter.conversationIds.map(canonicalWebhookConversation)),
     ...(filter.keywords && { keywords: sortedUnique(filter.keywords.map(normalizeKeyword)) }),
     ...(filter.mentions && { mentions: sortedUnique(filter.mentions.map(canonicalWebhookConversation)) }),
   };
+}
+
+function canonicalEvents(conversationIds: MessageFilters['conversationIds'], events?: MessageActivityEvent[]): MessageActivityEvent[] {
+  if (events) return [...events].sort();
+  return conversationIds === 'all' ? ['message.sent'] : [...messageActivityEvents];
 }
 
 export function canonicalManagedWebhookFilter(filter: ManagedWebhookFilter) {
   return {
     connectionId: filter.connectionId,
     ...canonicalMessageFilters(filter, canonicalKeyword),
-    events: filter.events ? [...filter.events].sort() : [...messageActivityEvents],
+    events: canonicalEvents(filter.conversationIds, filter.events),
   };
 }
 
@@ -94,14 +120,14 @@ export function canonicalMessageActivityArguments(input: z.infer<typeof messageA
   return {
     ...(connectionId && { connectionId }),
     ...canonicalMessageFilters(filter, foldKeyword),
-    events: events ? [...events].sort() : [...messageActivityEvents],
+    events: canonicalEvents(filter.conversationIds, events),
   };
 }
 
 export async function webhookSubscriptionFingerprints(principalKey: string, url: string, filter: ReturnType<typeof canonicalManagedWebhookFilter>) {
   const { events, ...withoutEvents } = filter;
   // Preserve the older singleton identity as well as omission of both directions in the hash.
-  const bothDirections = filter.conversationIds.length === 1 && !filter.keywords && !filter.mentions
+  const bothDirections = filter.conversationIds !== 'all' && filter.conversationIds.length === 1 && !filter.keywords && !filter.mentions
     ? { connectionId: filter.connectionId, conversationId: filter.conversationIds[0] }
     : withoutEvents;
   const identityFilter = events.length === 1 ? filter : bothDirections;
@@ -140,16 +166,24 @@ export function readManagedWebhookFilter(json: string) {
   }
 }
 
+export function matchesAllConversationScope(message: { conversationId: string; event: MessageActivityEvent }): boolean {
+  const { conversationId: primary, event } = message;
+  return event === 'message.sent' && primary === primary.trim() && conversationIdRegex.test(primary);
+}
+
 export function matchesMessageFilter(filter: MessageFilters & { connectionId: string; events: readonly MessageActivityEvent[] }, message: {
   connectionId: string;
+  conversationId: string;
   conversationIds: readonly string[];
   event: MessageActivityEvent;
   text: string;
   mentions: readonly string[] | undefined;
 }): boolean {
-  if (filter.connectionId !== message.connectionId
-    || !filter.events.includes(message.event)
-    || !filter.conversationIds.some(id => message.conversationIds.includes(id))) return false;
+  if (filter.connectionId !== message.connectionId || !filter.events.includes(message.event)) return false;
+  const matchesConversation = filter.conversationIds === 'all'
+    ? matchesAllConversationScope(message)
+    : filter.conversationIds.some(id => message.conversationIds.includes(id));
+  if (!matchesConversation) return false;
   if (filter.keywords) {
     const content = foldKeyword(message.text);
     if (!filter.keywords.some(keyword => content.includes(foldKeyword(keyword)))) return false;

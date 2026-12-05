@@ -25,7 +25,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await fixture?.runtime.dispose(); });
 
-async function subscription(runtime = fixture, email = crypto.randomUUID() + '@example.test') {
+async function subscription(runtime = fixture, email = crypto.randomUUID() + '@example.test',
+  conversationIds: string[] | 'all' = [conversationId]) {
   const owner = await runtime.issue({ email });
   const connectionId = owner.connections[0];
   const hook = await runtime.webhook(connectionId);
@@ -35,7 +36,7 @@ async function subscription(runtime = fixture, email = crypto.randomUUID() + '@e
     async subscribe(keys: { signingKey?: string | null; senderKey?: string | null } = {}, ttlMs: number | null = null,
       events?: ('message.received' | 'message.sent')[], keywords?: string[]) {
       const { body } = await runtime.rpc(owner.accessToken, 'tools/call', {
-        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds: [conversationId], events, keywords }, ttlMs, ...keys },
+        name, arguments: { operation: 'subscribe', url, filter: { connectionId, conversationIds, events, keywords }, ttlMs, ...keys },
       }, { 'Mcp-Name': name });
       return body.result;
     },
@@ -551,6 +552,35 @@ it.each([
     expect(delivered.map(({ body }) => JSON.parse(body))).toEqual([
       expect.objectContaining({ name: 'message.activity', type: event, data: expect.objectContaining({ messageId, direction }) }),
     ]);
+  } finally {
+    await runtime.runtime.dispose();
+  }
+});
+
+it('delivers only outgoing previews for all in bearer-only mode', async () => {
+  const delivered: DeliveryRequest[] = [];
+  const runtime = await eventRuntime(async request => {
+    delivered.push(await request.json<DeliveryRequest>());
+    return Response.json({ status: 200, body: '' });
+  }, '9999', { WEBHOOK_ROUTINE_HOST: host, WEBHOOK_MANAGED_CANARY_GRANT_ID: 'different-grant' });
+  try {
+    const watch = await subscription(runtime, 'all-bearer@example.test', 'all');
+    expect(await watch.subscribe({ senderKey })).toMatchObject({ structuredContent: { data: {
+      filter: { connectionId: watch.connectionId, conversationIds: 'all', events: ['message.sent'] },
+    } } });
+    const inbound = await watch.emit(false, { id: 'all-bearer-inbound' });
+    const outbound = await watch.emit(true, {
+      id: 'all-bearer-outbound', content: { text: '✓'.repeat(2001) },
+    });
+    await runtime.queue([...inbound, ...outbound]);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].key).toBe(senderKey);
+    expect(JSON.parse(delivered[0].body)).toMatchObject({
+      name: 'message.activity', type: 'message.sent', data: {
+        messageId: 'all-bearer-outbound', direction: 'outbound', preview: '✓'.repeat(2000), previewTruncated: true,
+      },
+    });
+    expect(JSON.parse(delivered[0].body).data).not.toHaveProperty('text');
   } finally {
     await runtime.runtime.dispose();
   }

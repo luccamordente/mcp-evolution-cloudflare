@@ -5,7 +5,7 @@ import { eventWebhookHeaders } from './webhook-signing';
 import { CallbackSenderError, sendCallback, type CallbackRequest } from './callback-sender';
 import { messageObservationSchema } from './message-observation';
 import { contentDiagnosticSchema, isReactionDiagnostic } from './native-message';
-import { effectiveWebhookEvents, matchesMessageFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
+import { effectiveWebhookEvents, matchesAllConversationScope, matchesMessageFilter, readActivityFilter, readManagedWebhookFilter } from './managed-webhook-filter';
 
 const HOUR = 3600000, DAY = 86400000, LEASE = 60000, MAX_ATTEMPTS = 6;
 const MAX_EVENT_BODY_BYTES = 256 * 1024;
@@ -166,6 +166,20 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
     if (await env.DB.prepare('SELECT id FROM event_sources WHERE connection_id = ? AND message_id = ? AND expires_at > ?').bind(connection.id,data.messageId,now).first()) continue;
     const conversations=conversationIds(item,data.conversationId,own);
     const placeholders = conversations.map(() => '?').join(',');
+    const filterInput = {
+      connectionId: connection.id,
+      conversationId: data.conversationId,
+      conversationIds: conversations,
+      event: messageEvent,
+      text: message.content,
+      mentions: message.mentions,
+    } as const;
+    const allConversations = Number(matchesAllConversationScope(filterInput));
+    // json_each uses a null key for the scalar "all" and integer keys for a list.
+    const candidateConversation = `c.type = 'text' AND (
+      (c.key IS NULL AND c.value = 'all' AND ? = 1)
+      OR (typeof(c.key) = 'integer' AND c.value IN (${placeholders}))
+    )`;
     const candidates=await env.DB.prepare(`SELECT s.*, COALESCE(d.delivery_mode, 'native') AS delivery_mode,
       d.version AS destination_version, d.conversation_ids FROM event_subscriptions s ${destinationJoin}
       WHERE s.user_id = ? AND s.connection_id = ? AND s.state = 'active' AND s.expires_at > ? AND s.activated_at <= ?
@@ -174,24 +188,18 @@ export async function ingestEventDeliveries(env:Env, oauth:EventGrantReader, con
           AND (s.conversation_id IS NULL OR s.conversation_id IN (${placeholders})))
         OR (s.event_name = 'message.activity' AND EXISTS (
           SELECT 1 FROM json_each(CASE WHEN json_valid(s.arguments_json) THEN s.arguments_json ELSE '{}' END, '$.conversationIds') c
-          WHERE c.type = 'text' AND c.value IN (${placeholders})
+          WHERE ${candidateConversation}
         ))
         OR (s.destination_id IS NOT NULL AND (d.delivery_mode = 'managed' OR ? = 1) AND EXISTS (
           SELECT 1 FROM json_each(CASE WHEN json_valid(d.conversation_ids) THEN d.conversation_ids ELSE '[]' END) c
-          WHERE c.type = 'text' AND c.value IN (${placeholders})
+          WHERE ${candidateConversation}
         ))
       )`)
       .bind(connection.userId,connection.id,now,occurred,callbackHost,now,
-        Number(message.previewEligible && !own),...conversations,...conversations,Number(message.previewEligible),...conversations)
+        Number(message.previewEligible && !own),...conversations,allConversations,...conversations,
+        Number(message.previewEligible),allConversations,...conversations)
       .all<DeliveryCandidate>();
     const selected: typeof candidates.results = [];
-    const filterInput = {
-      connectionId: connection.id,
-      conversationIds: conversations,
-      event: messageEvent,
-      text: message.content,
-      mentions: message.mentions,
-    } as const;
     // An unavailable Provider must fail ingress before reserving the source marker.
     for (const row of candidates.results) {
       if (row.event_name === 'message.activity' || row.destination_id !== null) {

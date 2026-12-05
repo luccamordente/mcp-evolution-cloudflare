@@ -81,9 +81,11 @@ Repeat only the necessary step when recovery permits it. Do not automatically
 repeat processing or resend an unconfirmed message.`;
 export const MCP_SERVER_INSTRUCTIONS = `${MCP_COMMON_INSTRUCTIONS}
 
-When manage_webhook_subscription is available, it can deliver incoming and sent
-messages for selected conversations, optionally filtered by keywords and WhatsApp
-mentions. Use the receiver's signingKey and senderKey if
+For MCP Events or manage_webhook_subscription, choose an explicit connectionId
+and 1 to 25 conversation IDs, or use conversationIds: "all" to monitor sent
+messages in all individual chats and groups. With "all", omit events or pass
+only "message.sent". Both paths can filter by keywords and WhatsApp mentions.
+For manage_webhook_subscription, use the receiver's signingKey and senderKey if
 it expects those credentials. Omit a key to keep or generate it. Use null to
 disable that credential. Keep credentials out of chat and tool results.`;
 export const MCP_SERVER_NAME = 'whatsapp-mcp';

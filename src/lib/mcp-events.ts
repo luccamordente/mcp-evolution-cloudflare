@@ -19,7 +19,7 @@ const messageAttachmentSchema = {
 };
 const eventDefinition = {
   name: activityEvent,
-  description: `Monitor new WhatsApp messages in selected conversations through WaPilot. Monitor received and sent messages by default. Optional keywords match the full text or caption, and optional mentions match WhatsApp mentions. A message must match each supplied filter. Notifications include the full text or caption and available metadata when the complete callback fits within 256 KiB. Use get_message to read quoted messages or access attachments.
+  description: `Monitor new WhatsApp messages through WaPilot. Pass 1 to 25 conversation IDs to monitor received and sent messages by default. Use conversationIds "all" to monitor sent messages in all individual chats and groups on one connection. With "all", omit events or pass only message.sent. Optional keywords match the full text or caption, and optional mentions match WhatsApp mentions. A message must match each supplied filter. Notifications include the full text or caption and available metadata when the complete callback fits within 256 KiB. Use get_message to read quoted messages or access attachments.
 
 New subscriptions require an explicit connectionId. For an earlier subscription with an implicit connection, renew it while active and unexpired or cancel it using the original event name, arguments, and callback URL. It keeps the original connection even if the default has changed.
 

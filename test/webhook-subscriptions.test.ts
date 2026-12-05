@@ -28,13 +28,12 @@ it('advertises the new filter and rejects invalid requests without creating subs
   );
   expect(subscribeSchema.properties.filter).toMatchObject({
     properties: {
-      conversationIds: { type: 'array', minItems: 1, maxItems: 25 },
+      conversationIds: { anyOf: [{ type: 'array', minItems: 1, maxItems: 25 }, { type: 'string', const: 'all' }] },
       keywords: { type: 'array', minItems: 1, maxItems: 20 },
       mentions: { type: 'array', minItems: 1, maxItems: 20 },
       events: {
         type: 'array', minItems: 1, maxItems: 2, uniqueItems: true,
         items: { enum: ['message.received', 'message.sent'] },
-        default: ['message.received', 'message.sent'],
       },
     },
     required: ['connectionId', 'conversationIds'],
@@ -84,7 +83,7 @@ it('advertises both successful result shapes and preserves the structured and te
             required: ['connectionId', 'conversationIds', 'events'],
             properties: {
               connectionId: { type: 'string', format: 'uuid' },
-              conversationIds: { type: 'array' },
+              conversationIds: { anyOf: [{ type: 'array' }, { type: 'string', const: 'all' }] },
               keywords: { type: 'array' },
               mentions: { type: 'array' },
               events: { type: 'array', uniqueItems: true, items: { enum: ['message.received', 'message.sent'] } },

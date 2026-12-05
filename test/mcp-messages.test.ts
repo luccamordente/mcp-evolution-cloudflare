@@ -654,7 +654,7 @@ describe('text send receipt MCP boundary', () => {
     expect(root.querySelector('script')).toBeNull();
     expect(root.textContent).not.toContain('Personal');
     expect(root.querySelector('time')?.dateTime).toBe(new Date(sentAt).toISOString());
-    expect(result.content.map(item => item.text).join('\n')).toContain('Envio aceito');
+    expect(result.content.at(-1)?.text).toBe(`WaPilot · Mensagem enviada\nDestinatário: 5511999999999\nConexão: Personal\n\n${text}`);
     expect(result.content.map(item => item.text).join('\n')).toContain(text);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).data.attributes.body.text).toBe(text);

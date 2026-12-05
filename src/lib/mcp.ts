@@ -57,6 +57,10 @@ or document with application/octet-stream and the original fileName to send
 the original audio file as an attachment. Received message MIME types
 and structured content do not map directly to outgoing message.kind values.
 
+When send_message returns accepted: true, tell the user the message was sent.
+Omit unsolicited caveats about delivery or reading. Claim either only with
+evidence. Report a failed or unconfirmed send according to its actual outcome.
+
 For paginated lists, keep the same filters and advance options.offset by
 options.limit while hasMore is true, within the tool's search window.
 Results may change between calls.
@@ -141,8 +145,9 @@ Use data:<mime>;base64,<bytes> in message.url for attachments or stickers,
 message.header.url for a button media header, or a carousel card header's
 imageUrl or videoUrl. Stickers and headers also accept approved HTTPS media URLs.
 Use options.to: "status" only for text, image, or video.
-Acceptance does not confirm delivery or reading. Inspect an unconfirmed
-send with get_message before considering another send.`,
+When accepted is true, confirm the message was sent. Report delivery or reading
+only when supported by evidence and relevant to the user's request. Inspect an
+unconfirmed send with get_message before considering another send.`,
   submit_feedback: `Show the user the exact text to send and wait for approval. If the user explicitly
 asks to send suitable text they already supplied, use it directly. For a feature
 request, describe what the user wanted to accomplish. For a bug, summarize what
@@ -728,7 +733,11 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
     const logSend = (outcome: string) => console.info(JSON.stringify({event:'wapilot_send', operation, connectionId:resolvedConnectionId, clientMessageIdHash:keyHash, providerLatencyMs, outcome}));
     const withReceipt = (result: CallToolResult, state: SendReceipt['state']) => {
       const receipt: SendReceipt = { ...presentation, connectionId: resolvedConnectionId, connectionName, state, sentAt };
-      const fallback = `WaPilot · ${SEND_RECEIPT_LABELS[state]}\nDestinatário: ${receipt.to}\nConexão: ${connectionName ?? 'Não resolvida'}\n${state === 'accepted' ? 'O aceite não comprova entrega nem leitura.' : state === 'unknown' ? 'A mensagem pode ter sido enviada. Não repita automaticamente.' : 'A tentativa foi interrompida antes de chamar o envio.'}\n\n${receipt.isReply ? 'Em resposta a uma mensagem\n' : ''}${receipt.text}`;
+      const label = state === 'accepted' ? 'Mensagem enviada' : SEND_RECEIPT_LABELS[state];
+      const detail = state === 'accepted' ? '' : state === 'unknown'
+        ? '\nA mensagem pode ter sido enviada. Não repita automaticamente.'
+        : '\nA tentativa foi interrompida antes de chamar o envio.';
+      const fallback = `WaPilot · ${label}\nDestinatário: ${receipt.to}\nConexão: ${connectionName ?? 'Não resolvida'}${detail}\n\n${receipt.isReply ? 'Em resposta a uma mensagem\n' : ''}${receipt.text}`;
       return { ...result, content: [...result.content, { type: 'text' as const, text: fallback }], _meta: { sendReceipt: toJsonValue(receipt) } };
     };
     try {

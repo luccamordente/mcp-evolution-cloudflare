@@ -418,7 +418,10 @@ export async function createMcpServer(env: Env, user: AuthenticatedUser, trusted
       description: trustedLocalScopes === undefined
         ? 'WaPilot connects WhatsApp conversations to MCP tools and managed webhooks. Managed callbacks support conversation, keyword and mention filters, Standard Webhooks signing, and bearer authentication.'
         : 'WaPilot tools for local development.' },
-    { instructions: trustedLocalScopes === undefined ? MCP_SERVER_INSTRUCTIONS : MCP_COMMON_INSTRUCTIONS }
+    {
+      instructions: trustedLocalScopes === undefined ? MCP_SERVER_INSTRUCTIONS : MCP_COMMON_INSTRUCTIONS,
+      capabilities: { tools: { listChanged: false } },
+    }
   );
 
   async function clientFor(connectionId?: string, onResolve?: (id: string) => void): Promise<{ client: EvolutionGoClient; connection: NonNullable<Awaited<ReturnType<typeof getConnection>>> }> {

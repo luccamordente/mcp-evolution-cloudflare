@@ -92,6 +92,7 @@ it('serves the shared tools and resources with a persistent default connection o
     return { client, close, stderr: () => stderr };
   }
   const first = await open();
+  expect(first.client.getServerCapabilities()).toMatchObject({ tools: { listChanged: false } });
   expect(first.client.getServerCapabilities()).not.toHaveProperty('events');
   const { tools } = await first.client.listTools();
   expect(tools.map((tool) => tool.name)).toEqual(['search_connections', 'search_contacts', 'update_contact', 'update_message', 'search_groups', 'search_messages', 'get_message', 'send_message', 'submit_feedback']);

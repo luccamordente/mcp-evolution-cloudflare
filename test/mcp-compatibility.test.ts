@@ -10,6 +10,19 @@ beforeAll(async () => {
 });
 afterAll(async () => { await fixture?.runtime.dispose(); });
 
+it('discovers tools without advertising catalog change notifications in MCP 2026-07-28', async () => {
+  const discovery = await fixture.rpc(account.accessToken, 'server/discover');
+  expect(discovery.response.status).toBe(200);
+  expect(discovery.body.result).toMatchObject({
+    supportedVersions: ['2026-07-28'],
+    capabilities: { tools: { listChanged: false }, resources: { listChanged: true }, events: {} },
+  });
+
+  const listed = await fixture.rpc(account.accessToken, 'tools/list');
+  expect(listed.response.status).toBe(200);
+  expect(listed.body.result.tools).toContainEqual(expect.objectContaining({ name: 'search_connections' }));
+});
+
 it.each(['2025-03-26', '2025-06-18', '2025-11-25'])('accepts a %s client without modern headers or metadata', async protocolVersion => {
   const post = (body: unknown, version?: string) => fixture.fetch('/mcp', {
     method: 'POST', headers: { authorization: `Bearer ${account.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(version ? {'MCP-Protocol-Version': version} : {}) }, body: JSON.stringify(body),
@@ -17,7 +30,7 @@ it.each(['2025-03-26', '2025-06-18', '2025-11-25'])('accepts a %s client without
   const initialized = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion, capabilities: {}, clientInfo: {name:'compatibility-test',version:'1'} } });
   expect(initialized.status).toBe(200);
   expect(initialized.headers.get('content-type')).toContain('application/json');
-  expect((await initialized.json() as {result:{protocolVersion:string}}).result.protocolVersion).toBe(protocolVersion);
+  expect(await initialized.json()).toMatchObject({ result: { protocolVersion, capabilities: { tools: { listChanged: false } } } });
   const listed = await post({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}, protocolVersion);
   expect(listed.status).toBe(200);
   expect(listed.headers.get('Mcp-Session-Id')).toBeNull();
